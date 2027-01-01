@@ -610,7 +610,16 @@
         unloadAudio();
         if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
         $("playerOverlay").classList.add("hidden");
-        emitSyncState("STATE_UPDATE");
+        sendWs({
+            type: "STATE_UPDATE",
+            sessionId: state.deviceId,
+            deviceName: state.deviceInfo.name,
+            deviceType: state.deviceInfo.type,
+            clearMedia: true,
+            isPlaying: false,
+            outputMode: state.outputMode,
+            audioOutputTarget: state.audioTarget
+        });
         state.currentMedia = null;
         loadLibrary().catch(() => {});
     }
@@ -618,16 +627,30 @@
     function handleRemoteCommand(cmd) {
         const action = cmd.action;
         switch (action) {
-            case "PLAY":
-                getActiveMediaElement()?.play().catch(() => {});
-                updatePlayButton(true);
-                emitSyncState("STATE_UPDATE");
+            case "PLAY": {
+                const el = getActiveMediaElement();
+                if (el) {
+                    el.play().then(() => {
+                        updatePlayButton(true);
+                        emitSyncState("STATE_UPDATE");
+                    }).catch(() => {
+                        // Browser autoplay may require muted playback first
+                        el.muted = true;
+                        el.play().then(() => {
+                            updatePlayButton(true);
+                            emitSyncState("STATE_UPDATE");
+                        }).catch(() => {});
+                    });
+                }
                 break;
-            case "PAUSE":
-                getActiveMediaElement()?.pause();
+            }
+            case "PAUSE": {
+                const el = getActiveMediaElement();
+                if (el) el.pause();
                 updatePlayButton(false);
                 emitSyncState("STATE_UPDATE");
                 break;
+            }
             case "STOP":
                 closePlayer();
                 break;

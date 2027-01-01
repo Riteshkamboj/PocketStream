@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 /**
  * Coordinates independent playback sessions across connected devices (PC, tablets, phones),
@@ -25,19 +26,20 @@ class SessionManager(
 
     private val sessions = ConcurrentHashMap<String, DeviceSession>()
     private val wsClients = ConcurrentHashMap<String, OutputStream>()
+    private val wsWriteExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "PocketStream-WsWrite").apply { isDaemon = true }
+    }
 
     private val _sessionList = MutableStateFlow<List<DeviceSession>>(emptyList())
     val sessionList: StateFlow<List<DeviceSession>> = _sessionList.asStateFlow()
 
-    // Listener for LocalPlayerActivity so remote control can also control the phone's own player
     @Volatile
     var localPlayerCommandListener: ((commandJson: JSONObject) -> Unit)? = null
 
     init {
-        // Register local phone session slot
         sessions[LOCAL_PHONE_SESSION_ID] = DeviceSession(
             sessionId = LOCAL_PHONE_SESSION_ID,
-            deviceName = "This Android Phone",
+            deviceName = "Android Phone (Local Player)",
             deviceType = "LocalPhone",
             clientIp = "127.0.0.1"
         )
@@ -52,7 +54,6 @@ class SessionManager(
         wsClients.remove(sessionId)
         val existing = sessions[sessionId] ?: return
         sessions[sessionId] = existing.copy(isOnline = false, isPlaying = false)
-        // If this session was driving Android host audio, pause/stop sync
         if (audioSyncEngine.state.value.linkedSessionId == sessionId) {
             audioSyncEngine.stop()
         }
@@ -74,10 +75,11 @@ class SessionManager(
         audioOutputTarget: AudioOutputTarget?,
         subtitleIndex: Int?,
         isFullscreen: Boolean?,
-        clientTimestampMs: Long = 0L
+        clientTimestampMs: Long = 0L,
+        clearMedia: Boolean = false
     ): DeviceSession {
         val prev = sessions[sessionId]
-        val resolvedMediaId = mediaId ?: prev?.mediaId
+        val resolvedMediaId = if (clearMedia) null else (mediaId ?: prev?.mediaId)
         val mediaItem = resolvedMediaId?.let { repository.getMediaById(it) }
 
         val updated = DeviceSession(
@@ -86,11 +88,11 @@ class SessionManager(
             deviceType = deviceType?.ifBlank { null } ?: prev?.deviceType ?: "Browser",
             clientIp = clientIp,
             mediaId = resolvedMediaId,
-            mediaTitle = mediaItem?.title ?: prev?.mediaTitle,
-            positionMs = positionMs ?: prev?.positionMs ?: 0L,
-            durationMs = durationMs ?: mediaItem?.durationMs ?: prev?.durationMs ?: 0L,
+            mediaTitle = if (clearMedia) null else (mediaItem?.title ?: prev?.mediaTitle),
+            positionMs = if (clearMedia) 0L else (positionMs ?: prev?.positionMs ?: 0L),
+            durationMs = if (clearMedia) 0L else (durationMs ?: mediaItem?.durationMs ?: prev?.durationMs ?: 0L),
             speed = speed ?: prev?.speed ?: 1.0f,
-            isPlaying = isPlaying ?: prev?.isPlaying ?: false,
+            isPlaying = if (clearMedia) false else (isPlaying ?: prev?.isPlaying ?: false),
             volume = volume ?: prev?.volume ?: 1.0f,
             outputMode = outputMode ?: prev?.outputMode ?: OutputMode.VIDEO_AUDIO,
             audioOutputTarget = audioOutputTarget ?: prev?.audioOutputTarget ?: AudioOutputTarget.DEVICE,
@@ -102,7 +104,6 @@ class SessionManager(
         )
         sessions[sessionId] = updated
 
-        // Persist playback history per device when meaningful progress exists
         if (updated.mediaId != null && updated.positionMs > 0) {
             repository.savePlaybackProgress(
                 mediaId = updated.mediaId,
@@ -112,7 +113,6 @@ class SessionManager(
             )
         }
 
-        // Sync Android Audio Engine if this session outputs audio to Android Phone
         handleAndroidAudioRouting(updated, clientTimestampMs)
         publishSnapshot()
         return updated
@@ -151,58 +151,66 @@ class SessionManager(
             return true
         }
 
-        // Apply optimistic audio sync update immediately when controlling a session routed to phone
         val session = sessions[sessionId]
         val action = command.optString("action")
-        if (session != null && session.audioOutputTarget == AudioOutputTarget.ANDROID_HOST) {
+
+        // Optimistically update session snapshot so UI & phone audio react instantaneously
+        if (session != null) {
+            var next = session
             when (action) {
-                "PAUSE" -> session.mediaId?.let { mid ->
-                    repository.getMediaById(mid)?.let { m ->
-                        audioSyncEngine.startOrSync(
-                            mid, m.uri, m.title, sessionId,
-                            session.positionMs, session.speed, false, System.currentTimeMillis(), 0L
-                        )
-                    }
-                }
-                "PLAY" -> session.mediaId?.let { mid ->
-                    repository.getMediaById(mid)?.let { m ->
-                        audioSyncEngine.startOrSync(
-                            mid, m.uri, m.title, sessionId,
-                            session.positionMs, session.speed, true, System.currentTimeMillis(), 0L
-                        )
-                    }
-                }
-                "STOP" -> audioSyncEngine.stop()
+                "PLAY" -> next = session.copy(isPlaying = true)
+                "PAUSE" -> next = session.copy(isPlaying = false)
+                "STOP" -> next = session.copy(isPlaying = false, mediaId = null, mediaTitle = null, positionMs = 0L)
+                "SEEK" -> next = session.copy(positionMs = command.optLong("positionMs", session.positionMs).coerceAtLeast(0L))
+                "SEEK_DELTA" -> next = session.copy(positionMs = (session.positionMs + command.optLong("deltaMs", 0L)).coerceAtLeast(0L))
+                "SET_VOLUME" -> next = session.copy(volume = command.optDouble("volume", session.volume.toDouble()).toFloat().coerceIn(0f, 1f))
+                "SET_OUTPUT_MODE" -> next = session.copy(outputMode = OutputMode.fromWire(command.optString("outputMode")))
                 "SET_AUDIO_TARGET" -> {
                     val target = AudioOutputTarget.fromWire(command.optString("audioOutputTarget"))
-                    if (target != AudioOutputTarget.ANDROID_HOST) {
-                        audioSyncEngine.stop()
+                    val mode = when {
+                        target == AudioOutputTarget.ANDROID_HOST && session.outputMode == OutputMode.VIDEO_AUDIO -> OutputMode.VIDEO_ONLY
+                        target == AudioOutputTarget.DEVICE && session.outputMode == OutputMode.VIDEO_ONLY -> OutputMode.VIDEO_AUDIO
+                        else -> session.outputMode
                     }
+                    next = session.copy(audioOutputTarget = target, outputMode = mode)
                 }
-                "SET_VOLUME" -> audioSyncEngine.setVolume(command.optDouble("volume", 1.0).toFloat())
+                "SET_SUBTITLE" -> next = session.copy(subtitleIndex = command.optInt("subtitleIndex", -1))
+            }
+            if (next !== session) {
+                sessions[sessionId] = next
+                handleAndroidAudioRouting(next, System.currentTimeMillis())
+                publishSnapshot()
             }
         }
 
         val out = wsClients[sessionId] ?: return false
-        return try {
-            val envelope = JSONObject().apply {
-                put("type", "COMMAND")
-                put("sessionId", sessionId)
-                put("payload", command)
+        val envelope = JSONObject().apply {
+            put("type", "COMMAND")
+            put("sessionId", sessionId)
+            put("payload", command)
+        }.toString()
+
+        // Never write to Socket on the Android Main Thread (avoids NetworkOnMainThreadException!)
+        wsWriteExecutor.execute {
+            try {
+                com.pocketstream.app.server.WebSocketHandler.writeText(out, envelope)
+            } catch (_: Exception) {
+                unregisterWebSocket(sessionId)
             }
-            com.pocketstream.app.server.WebSocketHandler.writeText(out, envelope.toString())
-            true
-        } catch (_: Exception) {
-            unregisterWebSocket(sessionId)
-            false
         }
+        return true
     }
 
     fun getSession(sessionId: String): DeviceSession? = sessions[sessionId]
 
     fun getActiveSessions(): List<DeviceSession> =
-        sessions.values.filter { it.isOnline || it.sessionId == LOCAL_PHONE_SESSION_ID }
-            .sortedByDescending { it.lastSyncAtMs }
+        sessions.values
+            .filter { it.isOnline || it.sessionId == LOCAL_PHONE_SESSION_ID }
+            .sortedWith(
+                compareByDescending<DeviceSession> { it.sessionId != LOCAL_PHONE_SESSION_ID && it.mediaId != null }
+                    .thenByDescending { it.sessionId != LOCAL_PHONE_SESSION_ID }
+                    .thenByDescending { it.lastSyncAtMs }
+            )
 
     fun removeOfflineSessions() {
         val cutoff = System.currentTimeMillis() - 5 * 60 * 1000L

@@ -24,7 +24,7 @@ enum class OutputMode(val wireValue: String, val label: String) {
 }
 
 enum class AudioOutputTarget(val wireValue: String, val label: String) {
-    DEVICE("DEVICE", "This Device"),
+    DEVICE("DEVICE", "Browser / Playing Device"),
     ANDROID_HOST("ANDROID_HOST", "Android Phone"),
     MUTED("MUTED", "Muted");
 

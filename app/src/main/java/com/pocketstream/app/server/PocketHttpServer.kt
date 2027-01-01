@@ -543,7 +543,8 @@ class PocketHttpServer(
                                     audioOutputTarget = if (json.has("audioOutputTarget")) AudioOutputTarget.fromWire(json.optString("audioOutputTarget")) else null,
                                     subtitleIndex = if (json.has("subtitleIndex")) json.optInt("subtitleIndex") else null,
                                     isFullscreen = if (json.has("isFullscreen")) json.optBoolean("isFullscreen") else null,
-                                    clientTimestampMs = json.optLong("clientTimestampMs", 0L)
+                                    clientTimestampMs = json.optLong("clientTimestampMs", 0L),
+                                    clearMedia = json.optBoolean("clearMedia", false)
                                 )
                             }
                             "REMOTE_COMMAND" -> {

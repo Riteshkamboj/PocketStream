@@ -12,6 +12,7 @@ import com.pocketstream.app.R
 import com.pocketstream.app.model.AudioOutputTarget
 import com.pocketstream.app.model.DeviceSession
 import com.pocketstream.app.model.OutputMode
+import com.pocketstream.app.playback.SessionManager
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -37,6 +38,10 @@ class RemoteControlFragment : Fragment() {
     private var selectedSessionId: String? = null
     private var suppressSpinnerEvents = false
     private var seekingTimeline = false
+
+    // Cache spinner keys so 1-second SYNC_TICK never resets open dropdowns
+    private var lastDeviceAdapterKey: String = ""
+    private var lastSubtitleMediaId: Long? = -999L
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -69,7 +74,15 @@ class RemoteControlFragment : Fragment() {
         viewLifecycleOwner.lifecycleScope.launch {
             app.sessionManager.sessionList.collect { list ->
                 if (!isAdded) return@collect
-                sessions = list
+                // Only show Local Phone Player in the dropdown if it is playing something OR no remote device is connected
+                val remote = list.filter { it.sessionId != SessionManager.LOCAL_PHONE_SESSION_ID }
+                val local = list.firstOrNull { it.sessionId == SessionManager.LOCAL_PHONE_SESSION_ID }
+                sessions = buildList {
+                    addAll(remote)
+                    if (local != null && (local.mediaId != null || remote.isEmpty())) {
+                        add(local)
+                    }
+                }
                 renderSessionList()
                 renderSelectedSession()
             }
@@ -80,9 +93,12 @@ class RemoteControlFragment : Fragment() {
                 if (!isAdded) return@collect
                 if (st.active) {
                     audioSyncBanner.visibility = View.VISIBLE
-                    tvAudioSyncTitle.text = "Android Audio Output: ${st.mediaTitle}"
-                    tvAudioSyncDetail.text =
+                    tvAudioSyncTitle.text = "Android Phone Playing Audio: ${st.mediaTitle}"
+                    tvAudioSyncDetail.text = if (st.error != null) {
+                        st.error
+                    } else {
                         "Pos ${formatTime(st.positionMs)} • Drift ${st.driftMs} ms • ${if (st.isPlaying) "Playing" else "Paused"}"
+                    }
                 } else {
                     audioSyncBanner.visibility = View.GONE
                 }
@@ -99,13 +115,14 @@ class RemoteControlFragment : Fragment() {
         spinnerAudioTarget.adapter = ArrayAdapter(
             requireContext(),
             android.R.layout.simple_spinner_dropdown_item,
-            AudioOutputTarget.entries.map { it.label }
+            listOf("PC / Browser Speaker", "Android Phone Speaker", "Muted")
         )
 
         spinnerDevices.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
                 if (suppressSpinnerEvents) return
                 selectedSessionId = sessions.getOrNull(pos)?.sessionId
+                lastSubtitleMediaId = -999L
                 renderSelectedSession()
             }
             override fun onNothingSelected(p: AdapterView<*>?) {}
@@ -204,11 +221,16 @@ class RemoteControlFragment : Fragment() {
     }
 
     private fun renderSessionList() {
-        suppressSpinnerEvents = true
         val labels = sessions.map { s ->
             val stateTag = if (s.isPlaying) "Playing" else if (s.mediaId != null) "Paused" else "Idle"
-            "${s.deviceName} (${s.clientIp}) — $stateTag"
+            val hostTag = if (s.sessionId == SessionManager.LOCAL_PHONE_SESSION_ID) "" else " (${s.clientIp})"
+            "${s.deviceName}$hostTag — $stateTag"
         }
+        val newKey = sessions.joinToString("|") { "${it.sessionId}:${it.isPlaying}:${it.mediaId}" }
+        if (newKey == lastDeviceAdapterKey) return
+        lastDeviceAdapterKey = newKey
+
+        suppressSpinnerEvents = true
         spinnerDevices.adapter = ArrayAdapter(
             requireContext(),
             android.R.layout.simple_spinner_dropdown_item,
@@ -220,6 +242,8 @@ class RemoteControlFragment : Fragment() {
         if (sessions.isNotEmpty()) {
             spinnerDevices.setSelection(idx)
             selectedSessionId = sessions[idx].sessionId
+        } else {
+            selectedSessionId = null
         }
         suppressSpinnerEvents = false
     }
@@ -228,12 +252,17 @@ class RemoteControlFragment : Fragment() {
         val s = getSelectedSession()
         suppressSpinnerEvents = true
         if (s == null) {
-            tvNowPlaying.text = "No active devices."
+            tvNowPlaying.text = "No active devices. Open PocketStream URL in a PC/tablet browser to connect."
             suppressSpinnerEvents = false
             return
         }
+        val speakerName = when (s.audioOutputTarget) {
+            AudioOutputTarget.DEVICE -> "PC / Browser"
+            AudioOutputTarget.ANDROID_HOST -> "Android Phone"
+            AudioOutputTarget.MUTED -> "Muted"
+        }
         tvNowPlaying.text = if (s.mediaTitle != null) {
-            "${s.mediaTitle}\n${s.outputMode.label} • Speaker: ${s.audioOutputTarget.label}"
+            "${s.mediaTitle}\n${s.outputMode.label} • Speaker: $speakerName"
         } else {
             "${s.deviceName} is connected and idle."
         }
@@ -247,16 +276,20 @@ class RemoteControlFragment : Fragment() {
         spinnerOutputMode.setSelection(OutputMode.entries.indexOf(s.outputMode).coerceAtLeast(0))
         spinnerAudioTarget.setSelection(AudioOutputTarget.entries.indexOf(s.audioOutputTarget).coerceAtLeast(0))
 
-        val subLabels = mutableListOf("Off")
-        if (s.mediaId != null) {
-            subLabels.addAll(app.repository.getSubtitlesForMedia(s.mediaId).map { it.displayName })
+        if (lastSubtitleMediaId != s.mediaId) {
+            lastSubtitleMediaId = s.mediaId
+            val subLabels = mutableListOf("Off")
+            if (s.mediaId != null) {
+                subLabels.addAll(app.repository.getSubtitlesForMedia(s.mediaId).map { it.displayName })
+            }
+            spinnerSubtitle.adapter = ArrayAdapter(
+                requireContext(),
+                android.R.layout.simple_spinner_dropdown_item,
+                subLabels
+            )
         }
-        spinnerSubtitle.adapter = ArrayAdapter(
-            requireContext(),
-            android.R.layout.simple_spinner_dropdown_item,
-            subLabels
-        )
-        val subSel = (s.subtitleIndex + 1).coerceIn(0, subLabels.size - 1)
+        val subCount = spinnerSubtitle.adapter?.count ?: 1
+        val subSel = (s.subtitleIndex + 1).coerceIn(0, (subCount - 1).coerceAtLeast(0))
         spinnerSubtitle.setSelection(subSel)
         suppressSpinnerEvents = false
     }
@@ -266,7 +299,10 @@ class RemoteControlFragment : Fragment() {
 
     private fun sendCmd(cmd: JSONObject) {
         val sid = selectedSessionId ?: return
-        app.sessionManager.sendCommand(sid, cmd)
+        val ok = app.sessionManager.sendCommand(sid, cmd)
+        if (!ok) {
+            Toast.makeText(requireContext(), "Device WebSocket disconnected", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun formatTime(ms: Long): String {
