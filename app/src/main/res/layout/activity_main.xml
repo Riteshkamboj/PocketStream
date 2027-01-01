@@ -54,10 +54,14 @@
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minHeight="44dp"
-                android:paddingHorizontal="16dp"
+                android:paddingHorizontal="14dp"
                 android:text="Start Server"
                 android:textColor="#FFFFFF"
-                android:textSize="13sp" />
+                android:textSize="13sp"
+                app:icon="@drawable/ic_server"
+                app:iconPadding="6dp"
+                app:iconSize="18dp"
+                app:iconTint="#FFFFFF" />
         </LinearLayout>
 
         <!-- Server Address & PIN Banner -->
@@ -157,8 +161,8 @@
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:background="@color/ps_surface"
-        app:itemIconTint="@color/ps_text_primary"
-        app:itemTextColor="@color/ps_text_primary"
+        app:itemIconTint="@color/nav_item_color"
+        app:itemTextColor="@color/nav_item_color"
         app:labelVisibilityMode="labeled"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"

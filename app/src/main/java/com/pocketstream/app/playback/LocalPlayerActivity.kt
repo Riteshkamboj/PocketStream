@@ -265,6 +265,7 @@ class LocalPlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 }
                 player.start()
                 btnPlayPause.text = "Pause"
+                (btnPlayPause as? com.google.android.material.button.MaterialButton)?.setIconResource(R.drawable.ic_pause)
                 syncSessionState()
             }
             mp.setOnErrorListener { _, what, extra ->
@@ -373,6 +374,7 @@ class LocalPlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             } else {
                 mp.start()
                 btnPlayPause.text = "Pause"
+                (btnPlayPause as? com.google.android.material.button.MaterialButton)?.setIconResource(R.drawable.ic_pause)
             }
         }
         syncSessionState()

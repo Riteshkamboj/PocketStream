@@ -71,22 +71,28 @@
     <div id="playerOverlay" class="player-overlay hidden">
         <div class="player-header">
             <div class="player-title-wrap">
-                <button id="closePlayerBtn" class="btn-secondary">← Library</button>
+                <button id="closePlayerBtn" class="btn-secondary">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+                    <span>Library</span>
+                </button>
                 <div>
                     <div id="playerTitle" class="player-title">Title</div>
                     <div id="playerSubtitleMeta" class="player-meta muted"></div>
                 </div>
             </div>
             <div class="player-header-actions">
-                <button id="favToggleBtn" class="btn-secondary">☆ Favorite</button>
-                <button id="fullscreenBtn" class="btn-secondary">⛶ Fullscreen</button>
+                <span id="playerQualityBadge" class="quality-pill hidden">Direct Play</span>
+                <button id="favToggleBtn" class="btn-secondary">Favorite</button>
+                <button id="fullscreenBtn" class="btn-secondary">Fullscreen</button>
             </div>
         </div>
 
         <div class="player-stage" id="playerStage">
-            <video id="videoEl" playsinline preload="metadata"></video>
+            <video id="videoEl" playsinline preload="auto"></video>
             <div id="audioOnlyBanner" class="audio-only-banner hidden">
-                <div class="audio-pulse">♪</div>
+                <div class="audio-pulse">
+                    <svg width="34" height="34" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z"/></svg>
+                </div>
                 <h3 id="audioBannerTitle">Audio-Only Stream</h3>
                 <p id="audioBannerSub" class="muted">Video decoding disabled to save bandwidth &amp; battery.</p>
                 <audio id="audioEl" preload="none"></audio>
@@ -108,11 +114,21 @@
 
             <div class="controls-bar">
                 <div class="controls-left">
-                    <button id="prevBtn" class="btn-control hidden" title="Previous Episode">⏮</button>
-                    <button id="rewBtn" class="btn-control" title="Back 10s">↺ 10s</button>
-                    <button id="playPauseBtn" class="btn-primary play-btn">▶ Play</button>
-                    <button id="fwdBtn" class="btn-control" title="Forward 10s">10s ↻</button>
-                    <button id="nextBtn" class="btn-control hidden" title="Next Episode">⏭</button>
+                    <button id="prevBtn" class="btn-control hidden" title="Previous Episode">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+                    </button>
+                    <button id="rewBtn" class="btn-control" title="Back 10s">
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M11.99 5V1l-5 5 5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6h-2c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/></svg>
+                        <span>10s</span>
+                    </button>
+                    <button id="playPauseBtn" class="btn-primary play-btn">Play</button>
+                    <button id="fwdBtn" class="btn-control" title="Forward 10s">
+                        <span>10s</span>
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M18 13c0 3.31-2.69 6-6 6s-6-2.69-6-6 2.69-6 6-6v4l5-5-5-5v4c-4.42 0-8 3.58-8 8s3.58 8 8 8 8-3.58 8-8h-2z"/></svg>
+                    </button>
+                    <button id="nextBtn" class="btn-control hidden" title="Next Episode">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+                    </button>
                 </div>
 
                 <div class="controls-right">

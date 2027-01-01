@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#000000">
@@ -93,7 +94,10 @@
                 android:minHeight="0dp"
                 android:text="Audio"
                 android:textColor="#FFFFFF"
-                android:textSize="11sp" />
+                android:textSize="11sp"
+                app:icon="@drawable/ic_audiotrack"
+                app:iconSize="15dp"
+                app:iconTint="#FFFFFF" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnPlayerSubs"
@@ -104,7 +108,10 @@
                 android:minHeight="0dp"
                 android:text="Subtitles"
                 android:textColor="#FFFFFF"
-                android:textSize="11sp" />
+                android:textSize="11sp"
+                app:icon="@drawable/ic_subtitles"
+                app:iconSize="15dp"
+                app:iconTint="#FFFFFF" />
         </LinearLayout>
 
         <View
@@ -166,15 +173,19 @@
                     android:layout_height="wrap_content"
                     android:text="Prev"
                     android:textColor="#FFFFFF"
-                    android:visibility="gone" />
+                    android:visibility="gone"
+                    app:icon="@drawable/ic_skip_prev"
+                    app:iconTint="#FFFFFF" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnPlayerRew"
                     style="@style/Widget.Material3.Button.TextButton"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="-10s"
-                    android:textColor="#FFFFFF" />
+                    android:text="10s"
+                    android:textColor="#FFFFFF"
+                    app:icon="@drawable/ic_replay_10"
+                    app:iconTint="#FFFFFF" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnPlayerPlayPause"
@@ -183,15 +194,19 @@
                     android:layout_marginHorizontal="10dp"
                     android:backgroundTint="@color/ps_accent"
                     android:text="Pause"
-                    android:textColor="#FFFFFF" />
+                    android:textColor="#FFFFFF"
+                    app:icon="@drawable/ic_pause"
+                    app:iconTint="#FFFFFF" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnPlayerFwd"
                     style="@style/Widget.Material3.Button.TextButton"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="+10s"
-                    android:textColor="#FFFFFF" />
+                    android:text="10s"
+                    android:textColor="#FFFFFF"
+                    app:icon="@drawable/ic_forward_10"
+                    app:iconTint="#FFFFFF" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnPlayerNext"
@@ -200,7 +215,9 @@
                     android:layout_height="wrap_content"
                     android:text="Next"
                     android:textColor="#FFFFFF"
-                    android:visibility="gone" />
+                    android:visibility="gone"
+                    app:icon="@drawable/ic_skip_next"
+                    app:iconTint="#FFFFFF" />
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>

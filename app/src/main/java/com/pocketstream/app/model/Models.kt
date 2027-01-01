@@ -173,7 +173,7 @@ data class AppSettings(
     val serverPort: Int = 8080,
     val requirePin: Boolean = true,
     val accessPin: String = "",
-    val maxSimultaneousStreams: Int = 4,
+    val maxSimultaneousStreams: Int = 8,
     val thumbnailCacheMaxMb: Int = 64,
     val defaultQuality: String = "Direct Play",
     val defaultAudioOutput: AudioOutputTarget = AudioOutputTarget.DEVICE,

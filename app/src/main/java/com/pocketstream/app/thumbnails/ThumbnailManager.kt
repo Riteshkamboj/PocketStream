@@ -65,7 +65,7 @@ class ThumbnailManager(private val context: Context) {
         }
         val bmp = getThumbnailBitmap(item)
         ByteArrayOutputStream().use { out ->
-            bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
             out.toByteArray()
         }
     }
@@ -85,13 +85,13 @@ class ThumbnailManager(private val context: Context) {
                 retriever.getScaledFrameAtTime(
                     targetUs,
                     MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                    480,
-                    270
+                    960,
+                    540
                 )
             } else {
                 val full = retriever.getFrameAtTime(targetUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 full?.let {
-                    val scaled = Bitmap.createScaledBitmap(it, 480, 270, true)
+                    val scaled = Bitmap.createScaledBitmap(it, 960, 540, true)
                     if (scaled != it) it.recycle()
                     scaled
                 }
@@ -104,8 +104,8 @@ class ThumbnailManager(private val context: Context) {
     }
 
     private fun createFallbackPoster(item: MediaItem): Bitmap {
-        val width = 480
-        val height = 270
+        val width = 960
+        val height = 540
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
 

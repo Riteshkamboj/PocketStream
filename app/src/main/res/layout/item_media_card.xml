@@ -26,6 +26,15 @@
                 android:layout_height="match_parent"
                 android:scaleType="centerCrop" />
 
+            <ImageView
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:layout_gravity="center"
+                android:alpha="0.82"
+                android:background="#880B0B0F"
+                android:padding="6dp"
+                android:src="@drawable/ic_play" />
+
             <TextView
                 android:id="@+id/tvBadge"
                 android:layout_width="wrap_content"

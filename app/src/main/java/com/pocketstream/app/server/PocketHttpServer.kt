@@ -41,14 +41,14 @@ class PocketHttpServer(
     var port: Int = 8080
 
     @Volatile
-    var maxSimultaneousStreams: Int = 4
+    var maxSimultaneousStreams: Int = 8
         set(value) {
-            field = value.coerceIn(1, 12)
+            field = value.coerceIn(1, 24)
             streamSemaphore = Semaphore(field)
         }
 
     @Volatile
-    private var streamSemaphore = Semaphore(4)
+    private var streamSemaphore = Semaphore(8)
 
     private val activeStreamCount = AtomicInteger(0)
     private val running = AtomicBoolean(false)
@@ -97,10 +97,13 @@ class PocketHttpServer(
 
     private fun handleClient(socket: Socket) {
         socket.soTimeout = 30_000
-        runCatching { socket.tcpNoDelay = true }
+        runCatching {
+            socket.tcpNoDelay = true
+            socket.sendBufferSize = 512 * 1024
+        }
         try {
             val rawIn = BufferedInputStream(socket.getInputStream(), 16 * 1024)
-            val rawOut = BufferedOutputStream(socket.getOutputStream(), 64 * 1024)
+            val rawOut = BufferedOutputStream(socket.getOutputStream(), 256 * 1024)
 
             val requestLine = readLineAscii(rawIn) ?: return
             val parts = requestLine.split(' ')
@@ -412,8 +415,8 @@ class PocketHttpServer(
                 }
             }
 
-            // Bounded 64 KB buffer keeps RAM flat across concurrent streams
-            val buffer = ByteArray(64 * 1024)
+            // Bounded 256 KB buffer keeps RAM flat while feeding 1080p/4K bitrates smoothly
+            val buffer = ByteArray(256 * 1024)
             var remaining = bytesToSend
             while (remaining > 0 && running.get()) {
                 val toRead = minOf(buffer.size.toLong(), remaining).toInt()

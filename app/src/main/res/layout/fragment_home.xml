@@ -88,7 +88,10 @@
                             android:insetTop="0dp"
                             android:insetBottom="0dp"
                             android:text="Play"
-                            android:textColor="#FFFFFF" />
+                            android:textColor="#FFFFFF"
+                            app:icon="@drawable/ic_play"
+                            app:iconSize="18dp"
+                            app:iconTint="#FFFFFF" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnHeroDetails"

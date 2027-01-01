@@ -39,10 +39,10 @@ data class AudioSyncState(
 class AndroidAudioSyncEngine(private val context: Context) {
 
     companion object {
-        // Default PC browser decode + GPU compositor + monitor lag behind videoEl.currentTime
-        const val DEFAULT_PC_DISPLAY_LAG_MS = 260L
-        private const val HARD_RESYNC_DRIFT_MS = 280L
-        private const val FINE_RESYNC_DRIFT_MS = 110L
+        // Calibrated with requestVideoFrameCallback expectedDisplayTime lag compensation
+        const val DEFAULT_PC_DISPLAY_LAG_MS = 160L
+        private const val HARD_RESYNC_DRIFT_MS = 240L
+        private const val FINE_RESYNC_DRIFT_MS = 95L
     }
 
     private val _state = MutableStateFlow(AudioSyncState())

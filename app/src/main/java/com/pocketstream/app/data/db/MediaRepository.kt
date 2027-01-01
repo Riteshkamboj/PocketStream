@@ -470,7 +470,7 @@ class MediaRepository(private val dbHelper: PocketStreamDbHelper) {
             serverPort = map["server_port"]?.toIntOrNull() ?: 8080,
             requirePin = map["require_pin"]?.toBooleanStrictOrNull() ?: true,
             accessPin = map["access_pin"] ?: "",
-            maxSimultaneousStreams = map["max_streams"]?.toIntOrNull() ?: 4,
+            maxSimultaneousStreams = map["max_streams"]?.toIntOrNull() ?: 8,
             thumbnailCacheMaxMb = map["thumb_cache_mb"]?.toIntOrNull() ?: 64,
             defaultQuality = map["default_quality"] ?: "Direct Play",
             defaultAudioOutput = AudioOutputTarget.fromWire(map["default_audio_output"]),

@@ -313,6 +313,9 @@ class RemoteControlFragment : Fragment() {
             "${s.deviceName} is connected and idle."
         }
         btnPlayPause.text = if (s.isPlaying) "Pause" else "Play"
+        (btnPlayPause as? com.google.android.material.button.MaterialButton)?.setIconResource(
+            if (s.isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+        )
         tvPos.text = formatTime(s.positionMs)
         tvDur.text = formatTime(s.durationMs)
         if (!seekingTimeline && s.durationMs > 0) {

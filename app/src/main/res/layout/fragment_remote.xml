@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/ps_bg">
@@ -125,7 +126,9 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Prev"
-                android:textSize="12sp" />
+                android:textSize="11sp"
+                app:icon="@drawable/ic_skip_prev"
+                app:iconSize="18dp" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnRemoteRew"
@@ -133,8 +136,10 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="6dp"
-                android:text="-10s"
-                android:textSize="12sp" />
+                android:text="10s"
+                android:textSize="11sp"
+                app:icon="@drawable/ic_replay_10"
+                app:iconSize="18dp" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnRemotePlayPause"
@@ -143,7 +148,10 @@
                 android:layout_marginHorizontal="6dp"
                 android:backgroundTint="@color/ps_accent"
                 android:text="Play"
-                android:textColor="#FFFFFF" />
+                android:textColor="#FFFFFF"
+                app:icon="@drawable/ic_play"
+                app:iconSize="20dp"
+                app:iconTint="#FFFFFF" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnRemoteFwd"
@@ -151,8 +159,10 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="6dp"
-                android:text="+10s"
-                android:textSize="12sp" />
+                android:text="10s"
+                android:textSize="11sp"
+                app:icon="@drawable/ic_forward_10"
+                app:iconSize="18dp" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnRemoteNext"
@@ -160,7 +170,9 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Next"
-                android:textSize="12sp" />
+                android:textSize="11sp"
+                app:icon="@drawable/ic_skip_next"
+                app:iconSize="18dp" />
         </LinearLayout>
 
         <LinearLayout
@@ -177,7 +189,9 @@
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="8dp"
                 android:layout_weight="1"
-                android:text="Stop Playback" />
+                android:text="Stop Playback"
+                app:icon="@drawable/ic_stop"
+                app:iconSize="18dp" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnRemoteFullscreen"
@@ -185,7 +199,9 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Fullscreen" />
+                android:text="Fullscreen"
+                app:icon="@drawable/ic_fullscreen"
+                app:iconSize="18dp" />
         </LinearLayout>
 
         <!-- Volume Control -->
