@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,17 +32,17 @@ data class AudioSyncState(
 /**
  * Plays ONLY the audio track of a local media URI synchronized to a remote session's clock.
  *
- * - Compensates for browser display/buffer latency (~180 ms default + user-tunable audioDelayMs)
- *   so phone audio never jumps ahead of the PC video.
- * - Supports live multi-audio track switching (e.g. Track 0 English, Track 1 Hindi).
- * - Uses native MediaPlayer without a video Surface for distortion-free 1.0x audio, with a
- *   MediaCodec + AudioTrack fallback handling INFO_OUTPUT_FORMAT_CHANGED and PCM_FLOAT.
+ * Uses monotonic SystemClock.elapsedRealtime() anchoring (immune to PC-vs-Android wall-clock
+ * differences), OnSeekCompleteListener precision seeking, and 260ms PC browser display lag
+ * compensation (plus user-tunable audioDelayMs) so phone audio aligns tightly with PC video.
  */
 class AndroidAudioSyncEngine(private val context: Context) {
 
     companion object {
-        // PC browser HTML5 video pipeline typically renders ~180 ms behind currentTime readouts
-        const val DEFAULT_PC_DISPLAY_LAG_MS = 180L
+        // Default PC browser decode + GPU compositor + monitor lag behind videoEl.currentTime
+        const val DEFAULT_PC_DISPLAY_LAG_MS = 260L
+        private const val HARD_RESYNC_DRIFT_MS = 280L
+        private const val FINE_RESYNC_DRIFT_MS = 110L
     }
 
     private val _state = MutableStateFlow(AudioSyncState())
@@ -77,8 +78,20 @@ class AndroidAudioSyncEngine(private val context: Context) {
     @Volatile
     private var desiredAudioDelayMs: Long = 0L
 
+    // Monotonic anchor of the remote playback timeline on arrival
     @Volatile
-    private var pendingStartPositionMs: Long = 0L
+    private var anchorRemotePosMs: Long = 0L
+
+    @Volatile
+    private var anchorArrivalMonoMs: Long = 0L
+
+    @Volatile
+    private var applyPcLagFlag: Boolean = true
+
+    @Volatile
+    private var consecutiveDriftHits: Int = 0
+
+    private val seekInProgress = AtomicBoolean(false)
 
     @Volatile
     private var mediaPlayer: MediaPlayer? = null
@@ -112,24 +125,24 @@ class AndroidAudioSyncEngine(private val context: Context) {
         audioDelayMs: Long = 0L,
         applyPcDisplayLag: Boolean = true
     ) {
-        val nowMs = System.currentTimeMillis()
-        val elapsedSinceStamp = if (isPlaying && remoteTimestampMs > 0) {
-            ((nowMs - clockOffsetMs) - remoteTimestampMs).coerceIn(0L, 600L)
-        } else 0L
-        val rawRemotePosMs = remotePositionMs + (elapsedSinceStamp * remoteSpeed).toLong()
-        val baseLag = if (applyPcDisplayLag) DEFAULT_PC_DISPLAY_LAG_MS else 0L
-        // Positive audioDelayMs delays phone audio further (seeks slightly earlier in the track)
-        val targetPosMs = (rawRemotePosMs - baseLag - audioDelayMs).coerceAtLeast(0L)
-
+        val nowMono = SystemClock.elapsedRealtime()
         synchronized(lifecycleLock) {
             linkedSessionId = linkedSession
             currentTitle = title
             desiredPlaying = isPlaying
             desiredSpeed = remoteSpeed.coerceIn(0.5f, 2.0f)
+            applyPcLagFlag = applyPcDisplayLag
+
             val trackChanged = desiredAudioTrackIndex != audioTrackIndex
             val delayChanged = desiredAudioDelayMs != audioDelayMs
             desiredAudioTrackIndex = audioTrackIndex.coerceAtLeast(0)
             desiredAudioDelayMs = audioDelayMs
+
+            // Anchor directly on monotonic arrival time (zero wall-clock skew!)
+            anchorRemotePosMs = remotePositionMs.coerceAtLeast(0L)
+            anchorArrivalMonoMs = nowMono
+
+            val targetPosMs = computeAlignedTargetMs(nowMono)
 
             val needReload = currentMediaId != mediaId ||
                 (usingCodecFallback && trackChanged) ||
@@ -141,8 +154,9 @@ class AndroidAudioSyncEngine(private val context: Context) {
                 currentMediaId = mediaId
                 val uri = Uri.parse(uriString)
                 currentUri = uri
-                pendingStartPositionMs = targetPosMs
                 usingCodecFallback = false
+                consecutiveDriftHits = 0
+                seekInProgress.set(false)
                 _state.value = AudioSyncState(
                     active = true,
                     mediaId = mediaId,
@@ -163,9 +177,17 @@ class AndroidAudioSyncEngine(private val context: Context) {
                 if (trackChanged) {
                     selectAudioTrackOnNativePlayer(desiredAudioTrackIndex)
                 }
-                syncNativePlayer(targetPosMs, isPlaying, linkedSession, forceSeek = delayChanged)
+                syncNativePlayer(isPlaying, linkedSession, forceSeek = delayChanged)
             }
         }
+    }
+
+    private fun computeAlignedTargetMs(nowMono: Long = SystemClock.elapsedRealtime()): Long {
+        val elapsedSinceArrival = if (desiredPlaying && anchorArrivalMonoMs > 0L) {
+            ((nowMono - anchorArrivalMonoMs) * desiredSpeed).toLong().coerceIn(0L, 4000L)
+        } else 0L
+        val baseLag = if (applyPcLagFlag) DEFAULT_PC_DISPLAY_LAG_MS else 0L
+        return (anchorRemotePosMs + elapsedSinceArrival - baseLag - desiredAudioDelayMs).coerceAtLeast(0L)
     }
 
     private fun startNativeAudioPlayer(uri: Uri) {
@@ -174,6 +196,7 @@ class AndroidAudioSyncEngine(private val context: Context) {
                 if (currentUri != uri) return@post
                 releaseMediaPlayerOnly()
                 playerPrepared = false
+                seekInProgress.set(false)
                 val mp = MediaPlayer()
                 mediaPlayer = mp
                 try {
@@ -184,27 +207,40 @@ class AndroidAudioSyncEngine(private val context: Context) {
                             .build()
                     )
                     mp.setDataSource(context, uri)
+                    mp.setOnSeekCompleteListener { completedMp ->
+                        synchronized(lifecycleLock) {
+                            if (mediaPlayer === completedMp && playerPrepared) {
+                                seekInProgress.set(false)
+                                if (desiredPlaying && !completedMp.isPlaying) {
+                                    runCatching { completedMp.start() }
+                                }
+                            }
+                        }
+                    }
                     mp.setOnPreparedListener { preparedMp ->
                         synchronized(lifecycleLock) {
                             if (mediaPlayer === preparedMp) {
                                 playerPrepared = true
                                 preparedMp.setVolume(volume, volume)
                                 selectAudioTrackInternal(preparedMp, desiredAudioTrackIndex)
-                                val startMs = pendingStartPositionMs
-                                if (startMs > 0) {
-                                    runCatching {
-                                        preparedMp.seekTo(startMs, MediaPlayer.SEEK_CLOSEST)
-                                    }.onFailure {
-                                        runCatching { preparedMp.seekTo(startMs.toInt()) }
-                                    }
-                                }
                                 if (desiredSpeed != 1.0f) {
                                     runCatching {
                                         preparedMp.playbackParams = preparedMp.playbackParams.setSpeed(desiredSpeed)
                                     }
                                 }
-                                if (desiredPlaying) {
-                                    preparedMp.start()
+                                // Compute the fresh target RIGHT NOW after prepareAsync latency
+                                val startMs = computeAlignedTargetMs()
+                                if (startMs > 0) {
+                                    seekInProgress.set(true)
+                                    runCatching {
+                                        preparedMp.seekTo(startMs, MediaPlayer.SEEK_CLOSEST)
+                                    }.onFailure {
+                                        seekInProgress.set(false)
+                                        runCatching { preparedMp.seekTo(startMs.toInt()) }
+                                        if (desiredPlaying) runCatching { preparedMp.start() }
+                                    }
+                                } else if (desiredPlaying) {
+                                    runCatching { preparedMp.start() }
                                 }
                                 _state.value = _state.value.copy(
                                     active = true,
@@ -224,7 +260,7 @@ class AndroidAudioSyncEngine(private val context: Context) {
                             val activeUri = currentUri
                             if (activeUri != null) {
                                 usingCodecFallback = true
-                                startCodecFallback(activeUri, pendingStartPositionMs)
+                                startCodecFallback(activeUri, computeAlignedTargetMs())
                             }
                         }
                         true
@@ -236,7 +272,7 @@ class AndroidAudioSyncEngine(private val context: Context) {
                 } catch (_: Exception) {
                     releaseMediaPlayerOnly()
                     usingCodecFallback = true
-                    startCodecFallback(uri, pendingStartPositionMs)
+                    startCodecFallback(uri, computeAlignedTargetMs())
                 }
             }
         }
@@ -267,12 +303,10 @@ class AndroidAudioSyncEngine(private val context: Context) {
     }
 
     private fun syncNativePlayer(
-        targetPosMs: Long,
         isPlaying: Boolean,
         linkedSession: String?,
         forceSeek: Boolean = false
     ) {
-        pendingStartPositionMs = targetPosMs
         if (mediaPlayer == null || !playerPrepared) return
 
         mainHandler.post {
@@ -281,19 +315,41 @@ class AndroidAudioSyncEngine(private val context: Context) {
                 if (!playerPrepared) return@post
 
                 val currentlyPlaying = runCatching { activeMp.isPlaying }.getOrDefault(false)
-                if (isPlaying && !currentlyPlaying) {
+                if (isPlaying && !currentlyPlaying && !seekInProgress.get()) {
                     runCatching { activeMp.start() }
                 } else if (!isPlaying && currentlyPlaying) {
                     runCatching { activeMp.pause() }
                 }
 
+                if (seekInProgress.get() && !forceSeek) return@post
+
+                val targetPosMs = computeAlignedTargetMs()
                 val currentPosMs = runCatching { activeMp.currentPosition.toLong() }.getOrDefault(targetPosMs)
                 val driftMs = targetPosMs - currentPosMs
-                if (forceSeek || abs(driftMs) > 220L) {
+                val absDrift = abs(driftMs)
+
+                val shouldSeek = if (forceSeek || absDrift >= HARD_RESYNC_DRIFT_MS) {
+                    consecutiveDriftHits = 0
+                    true
+                } else if (absDrift >= FINE_RESYNC_DRIFT_MS) {
+                    consecutiveDriftHits++
+                    if (consecutiveDriftHits >= 2) {
+                        consecutiveDriftHits = 0
+                        true
+                    } else false
+                } else {
+                    consecutiveDriftHits = 0
+                    false
+                }
+
+                if (shouldSeek) {
+                    seekInProgress.set(true)
+                    val freshTarget = computeAlignedTargetMs()
                     runCatching {
-                        activeMp.seekTo(targetPosMs, MediaPlayer.SEEK_CLOSEST)
+                        activeMp.seekTo(freshTarget, MediaPlayer.SEEK_CLOSEST)
                     }.onFailure {
-                        runCatching { activeMp.seekTo(targetPosMs.toInt()) }
+                        seekInProgress.set(false)
+                        runCatching { activeMp.seekTo(freshTarget.toInt()) }
                     }
                 }
 
@@ -336,6 +392,7 @@ class AndroidAudioSyncEngine(private val context: Context) {
 
     private fun releaseMediaPlayerOnly() {
         playerPrepared = false
+        seekInProgress.set(false)
         val mp = mediaPlayer
         mediaPlayer = null
         if (mp != null) {
@@ -369,7 +426,7 @@ class AndroidAudioSyncEngine(private val context: Context) {
         }
         val currentPosMs = codecLastPositionUs / 1000L
         val driftMs = targetPosMs - currentPosMs
-        if (forceSeek || abs(driftMs) > 220L) {
+        if (forceSeek || abs(driftMs) > HARD_RESYNC_DRIFT_MS) {
             codecSeekTargetUs.set(targetPosMs * 1000L)
         }
         _state.value = _state.value.copy(

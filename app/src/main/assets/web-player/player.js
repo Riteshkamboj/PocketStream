@@ -280,12 +280,12 @@
 
         switch (state.activeTab) {
             case "home":
-                renderMediaRow(container, "Continue Watching", lib.continueWatching || []);
-                renderMediaRow(container, "Recently Added", lib.recentlyAdded || []);
-                renderMediaRow(container, "Movies", lib.movies || []);
-                renderSeriesRow(container, "TV Shows", lib.series || []);
-                renderGenreRows(container, lib.movies || []);
-                renderMediaRow(container, "Other Videos", lib.unknown || []);
+                renderMediaRow(container, "Continue Watching", lib.continueWatching || [], true);
+                renderMediaRow(container, "Recently Added", lib.recentlyAdded || [], true);
+                renderMediaRow(container, "Movies", lib.movies || [], true);
+                renderSeriesRow(container, "TV Shows", lib.series || [], true);
+                renderGenreRows(container, lib.movies || [], true);
+                renderMediaRow(container, "Other Videos", lib.unknown || [], true);
                 break;
             case "movies":
                 renderMediaRow(container, "All Movies", lib.movies || []);
@@ -309,24 +309,24 @@
         }
     }
 
-    function renderGenreRows(container, movies) {
+    function renderGenreRows(container, movies, asCarousel = false) {
         const byGenre = {};
         for (const m of movies) {
             if (!m.genre) continue;
             (byGenre[m.genre] = byGenre[m.genre] || []).push(m);
         }
         for (const [genre, items] of Object.entries(byGenre)) {
-            renderMediaRow(container, genre, items);
+            renderMediaRow(container, genre, items, asCarousel);
         }
     }
 
-    function renderMediaRow(container, title, items) {
+    function renderMediaRow(container, title, items, asCarousel = false) {
         if (!items || !items.length) return;
         const block = document.createElement("section");
         block.className = "row-block";
         block.innerHTML = `<h2 class="row-title">${escapeHtml(title)} <span class="muted">(${items.length})</span></h2>`;
         const grid = document.createElement("div");
-        grid.className = "card-grid";
+        grid.className = asCarousel ? "card-carousel" : "card-grid";
 
         for (const item of items) {
             const card = document.createElement("div");
@@ -335,6 +335,7 @@
             card.innerHTML = `
                 <div class="thumb-wrap">
                     <img loading="lazy" src="${withToken(`/api/thumb/${item.id}`)}" alt="${escapeHtml(item.title)}" />
+                    <div class="thumb-hover-play">▶</div>
                     ${item.resolutionLabel ? `<span class="badge-res">${escapeHtml(item.resolutionLabel)}</span>` : ""}
                     ${prog > 0 ? `<div class="progress-bar"><div class="progress-fill" style="width:${prog}%"></div></div>` : ""}
                 </div>
@@ -350,13 +351,13 @@
         container.appendChild(block);
     }
 
-    function renderSeriesRow(container, title, seriesList) {
+    function renderSeriesRow(container, title, seriesList, asCarousel = false) {
         if (!seriesList || !seriesList.length) return;
         const block = document.createElement("section");
         block.className = "row-block";
         block.innerHTML = `<h2 class="row-title">${escapeHtml(title)} <span class="muted">(${seriesList.length})</span></h2>`;
         const grid = document.createElement("div");
-        grid.className = "card-grid";
+        grid.className = asCarousel ? "card-carousel" : "card-grid";
 
         for (const s of seriesList) {
             const card = document.createElement("div");
@@ -364,6 +365,7 @@
             card.innerHTML = `
                 <div class="thumb-wrap">
                     <img loading="lazy" src="${withToken(`/api/thumb/${s.representativeMediaId}`)}" alt="${escapeHtml(s.seriesName)}" />
+                    <div class="thumb-hover-play">▶</div>
                     <span class="badge-res">${s.seasons.length} Season${s.seasons.length > 1 ? "s" : ""}</span>
                 </div>
                 <div class="card-body">
@@ -834,6 +836,29 @@
         }
     }
 
+    let hudHideTimer = null;
+    let lastTickEmitMs = 0;
+
+    function showHudAndScheduleHide() {
+        const overlay = $("playerOverlay");
+        overlay.classList.remove("hud-hidden");
+        clearTimeout(hudHideTimer);
+        if (overlay.classList.contains("hidden")) return;
+        if (!isMediaPlaying()) return;
+        // Keep HUD open while a dropdown or slider is focused/hovered inside controls
+        const activeTag = document.activeElement?.tagName;
+        if (activeTag === "SELECT" || state.seekingUI) {
+            hudHideTimer = setTimeout(showHudAndScheduleHide, 1500);
+            return;
+        }
+        const delayMs = document.fullscreenElement ? 2000 : 2800;
+        hudHideTimer = setTimeout(() => {
+            if (isMediaPlaying() && !$("playerOverlay").classList.contains("hidden")) {
+                $("playerOverlay").classList.add("hud-hidden");
+            }
+        }, delayMs);
+    }
+
     function toggleFullscreen() {
         const el = $("playerOverlay");
         if (!document.fullscreenElement) {
@@ -841,16 +866,23 @@
         } else {
             document.exitFullscreen?.().catch(() => {});
         }
+        showHudAndScheduleHide();
     }
 
     function startPlayerTimers() {
         stopPlayerTimers();
+        showHudAndScheduleHide();
         state.syncTimer = setInterval(() => {
             updateTimelineUI();
             if (state.currentMedia && isMediaPlaying()) {
-                emitSyncState("SYNC_TICK");
+                const now = Date.now();
+                const cadence = (state.audioTarget === "ANDROID_HOST") ? 400 : 1000;
+                if (now - lastTickEmitMs >= cadence - 40) {
+                    lastTickEmitMs = now;
+                    emitSyncState("SYNC_TICK");
+                }
             }
-        }, 1000);
+        }, 350);
         state.progressTimer = setInterval(() => {
             saveProgressNow();
         }, 5000);
@@ -859,6 +891,8 @@
     function stopPlayerTimers() {
         clearInterval(state.syncTimer);
         clearInterval(state.progressTimer);
+        clearTimeout(hudHideTimer);
+        $("playerOverlay").classList.remove("hud-hidden");
     }
 
     function saveProgressNow() {
@@ -1016,14 +1050,40 @@
             e.target.value = "";
         };
 
+        const overlayEl = $("playerOverlay");
+        const stageEl = $("playerStage");
+        ["mousemove", "mousedown", "touchstart"].forEach((evt) => {
+            overlayEl.addEventListener(evt, showHudAndScheduleHide, { passive: true });
+        });
+        stageEl.addEventListener("dblclick", (e) => {
+            if (e.target === stageEl || e.target === videoEl) {
+                toggleFullscreen();
+            }
+        });
+        stageEl.addEventListener("click", (e) => {
+            if (e.target !== stageEl && e.target !== videoEl) return;
+            if (overlayEl.classList.contains("hud-hidden")) {
+                showHudAndScheduleHide();
+            }
+        });
+        document.addEventListener("fullscreenchange", () => {
+            $("fullscreenBtn").textContent = document.fullscreenElement ? "✕ Exit Fullscreen" : "⛶ Fullscreen";
+            showHudAndScheduleHide();
+        });
+
         videoEl.onplay = () => {
             updatePlayButton(true);
             if (state.hybridAudioActive) audioEl.play().catch(() => {});
             emitSyncState("STATE_UPDATE");
+            showHudAndScheduleHide();
         };
         videoEl.onpause = () => {
             updatePlayButton(false);
             if (state.hybridAudioActive) audioEl.pause();
+            emitSyncState("STATE_UPDATE");
+            showHudAndScheduleHide();
+        };
+        videoEl.onseeked = () => {
             emitSyncState("STATE_UPDATE");
         };
         videoEl.onwaiting = () => {
@@ -1031,6 +1091,7 @@
         };
         videoEl.onplaying = () => {
             if (state.hybridAudioActive && audioEl.paused) audioEl.play().catch(() => {});
+            emitSyncState("STATE_UPDATE");
         };
         videoEl.onerror = () => {
             $("playerErrorBanner").textContent = "Playback error: this browser may not support the video codec.";
@@ -1041,17 +1102,20 @@
             if (state.outputMode === "AUDIO_ONLY") {
                 updatePlayButton(true);
                 emitSyncState("STATE_UPDATE");
+                showHudAndScheduleHide();
             }
         };
         audioEl.onpause = () => {
             if (state.outputMode === "AUDIO_ONLY") {
                 updatePlayButton(false);
                 emitSyncState("STATE_UPDATE");
+                showHudAndScheduleHide();
             }
         };
 
         document.addEventListener("keydown", (e) => {
-            if ($("playerOverlay").classList.contains("hidden")) return;
+            if (overlayEl.classList.contains("hidden")) return;
+            showHudAndScheduleHide();
             if (e.code === "Space") { e.preventDefault(); togglePlayPause(); }
             else if (e.code === "ArrowLeft") seekToSeconds(getCurrentPlaybackSec() - 10);
             else if (e.code === "ArrowRight") seekToSeconds(getCurrentPlaybackSec() + 10);

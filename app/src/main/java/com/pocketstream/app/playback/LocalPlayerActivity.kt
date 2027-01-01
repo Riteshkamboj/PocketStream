@@ -74,10 +74,22 @@ class LocalPlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var isPrepared = false
 
     private val handler = Handler(Looper.getMainLooper())
+    private val hideHudRunnable = Runnable {
+        if (isCurrentlyPlaying() && !userSeeking && outputMode != OutputMode.AUDIO_ONLY) {
+            playerHud.visibility = View.GONE
+        }
+    }
     private val tickRunnable = object : Runnable {
         override fun run() {
             updatePlaybackUi()
             handler.postDelayed(this, 400)
+        }
+    }
+
+    private fun scheduleHudHide() {
+        handler.removeCallbacks(hideHudRunnable)
+        if (playerHud.visibility == View.VISIBLE && isCurrentlyPlaying()) {
+            handler.postDelayed(hideHudRunnable, 3500L)
         }
     }
 
@@ -119,22 +131,28 @@ class LocalPlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         playerHud = findViewById(R.id.playerHud)
 
         surfaceView.holder.addCallback(this)
-        findViewById<View>(R.id.hudSpacer).setOnClickListener {
-            playerHud.visibility = if (playerHud.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        val toggleHud = View.OnClickListener {
+            if (playerHud.visibility == View.VISIBLE) {
+                playerHud.visibility = View.GONE
+                handler.removeCallbacks(hideHudRunnable)
+            } else {
+                playerHud.visibility = View.VISIBLE
+                scheduleHudHide()
+            }
         }
-        surfaceView.setOnClickListener {
-            playerHud.visibility = if (playerHud.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-        }
+        findViewById<View>(R.id.hudSpacer).setOnClickListener(toggleHud)
+        surfaceView.setOnClickListener(toggleHud)
 
         findViewById<Button>(R.id.btnPlayerBack).setOnClickListener { finish() }
-        findViewById<Button>(R.id.btnPlayerRew).setOnClickListener { seekBy(-10_000L) }
-        findViewById<Button>(R.id.btnPlayerFwd).setOnClickListener { seekBy(10_000L) }
-        btnPlayPause.setOnClickListener { togglePlayPause() }
-        btnOutputMode.setOnClickListener { cycleOutputMode() }
-        btnAudioTrack.setOnClickListener { showAudioTrackPicker() }
-        btnSubs.setOnClickListener { showSubtitlePicker() }
+        findViewById<Button>(R.id.btnPlayerRew).setOnClickListener { seekBy(-10_000L); scheduleHudHide() }
+        findViewById<Button>(R.id.btnPlayerFwd).setOnClickListener { seekBy(10_000L); scheduleHudHide() }
+        btnPlayPause.setOnClickListener { togglePlayPause(); scheduleHudHide() }
+        btnOutputMode.setOnClickListener { cycleOutputMode(); scheduleHudHide() }
+        btnAudioTrack.setOnClickListener { showAudioTrackPicker(); scheduleHudHide() }
+        btnSubs.setOnClickListener { showSubtitlePicker(); scheduleHudHide() }
         btnPrev.setOnClickListener { prevMediaId?.let { loadMedia(it) } }
         btnNext.setOnClickListener { nextMediaId?.let { loadMedia(it) } }
+        scheduleHudHide()
 
         seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {

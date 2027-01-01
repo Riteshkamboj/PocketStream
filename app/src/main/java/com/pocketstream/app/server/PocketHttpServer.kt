@@ -97,6 +97,7 @@ class PocketHttpServer(
 
     private fun handleClient(socket: Socket) {
         socket.soTimeout = 30_000
+        runCatching { socket.tcpNoDelay = true }
         try {
             val rawIn = BufferedInputStream(socket.getInputStream(), 16 * 1024)
             val rawOut = BufferedOutputStream(socket.getOutputStream(), 64 * 1024)

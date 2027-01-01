@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/ps_bg">
@@ -11,87 +12,98 @@
         android:paddingBottom="24dp">
 
         <!-- Featured Hero Card -->
-        <FrameLayout
+        <com.google.android.material.card.MaterialCardView
             android:id="@+id/heroContainer"
             android:layout_width="match_parent"
-            android:layout_height="220dp"
+            android:layout_height="236dp"
             android:layout_margin="14dp"
-            android:background="@color/ps_surface_card"
-            android:visibility="gone">
+            android:visibility="gone"
+            app:cardBackgroundColor="@color/ps_surface_card"
+            app:cardCornerRadius="16dp"
+            app:strokeColor="@color/ps_divider"
+            app:strokeWidth="1dp">
 
-            <ImageView
-                android:id="@+id/ivHeroThumb"
+            <FrameLayout
                 android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:alpha="0.55"
-                android:scaleType="centerCrop" />
+                android:layout_height="match_parent">
 
-            <View
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:background="@color/ps_scrim" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_gravity="bottom"
-                android:orientation="vertical"
-                android:padding="16dp">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="FEATURED"
-                    android:textColor="@color/ps_accent"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tvHeroTitle"
+                <ImageView
+                    android:id="@+id/ivHeroThumb"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:ellipsize="end"
-                    android:maxLines="2"
-                    android:textColor="@color/ps_text_primary"
-                    android:textSize="20sp"
-                    android:textStyle="bold" />
+                    android:layout_height="match_parent"
+                    android:alpha="0.72"
+                    android:scaleType="centerCrop" />
 
-                <TextView
-                    android:id="@+id/tvHeroMeta"
+                <View
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:textColor="@color/ps_text_secondary"
-                    android:textSize="12sp" />
+                    android:layout_height="match_parent"
+                    android:background="@drawable/hero_scrim" />
 
                 <LinearLayout
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:orientation="horizontal">
+                    android:layout_gravity="bottom"
+                    android:orientation="vertical"
+                    android:padding="18dp">
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnHeroPlay"
+                    <TextView
                         android:layout_width="wrap_content"
-                        android:layout_height="38dp"
-                        android:backgroundTint="@color/ps_accent"
-                        android:minHeight="0dp"
-                        android:text="Play"
-                        android:textColor="#FFFFFF" />
+                        android:layout_height="wrap_content"
+                        android:letterSpacing="0.08"
+                        android:text="FEATURED"
+                        android:textColor="@color/ps_accent"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
 
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnHeroDetails"
-                        style="@style/Widget.Material3.Button.OutlinedButton"
+                    <TextView
+                        android:id="@+id/tvHeroTitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:ellipsize="end"
+                        android:maxLines="2"
+                        android:textColor="@color/ps_text_primary"
+                        android:textSize="21sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvHeroMeta"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:textColor="@color/ps_text_secondary"
+                        android:textSize="12sp" />
+
+                    <LinearLayout
                         android:layout_width="wrap_content"
-                        android:layout_height="38dp"
-                        android:layout_marginStart="8dp"
-                        android:minHeight="0dp"
-                        android:text="Details"
-                        android:textColor="@color/ps_text_primary" />
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnHeroPlay"
+                            android:layout_width="wrap_content"
+                            android:layout_height="40dp"
+                            android:backgroundTint="@color/ps_accent"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="Play"
+                            android:textColor="#FFFFFF" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnHeroDetails"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="40dp"
+                            android:layout_marginStart="8dp"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="Details"
+                            android:textColor="@color/ps_text_primary" />
+                    </LinearLayout>
                 </LinearLayout>
-            </LinearLayout>
-        </FrameLayout>
+            </FrameLayout>
+        </com.google.android.material.card.MaterialCardView>
 
         <!-- Dynamic Netflix-style rows container -->
         <LinearLayout
