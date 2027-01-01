@@ -36,7 +36,11 @@
         currentMedia: null,
         outputMode: "VIDEO_AUDIO",
         audioTarget: "DEVICE",
+        audioTrackIndex: 0,
+        audioDelayMs: 0,
+        hybridAudioActive: false,
         subtitleIndex: -1,
+        localSubBlobUrls: [],
         audioAnchorSec: 0,
         syncTimer: null,
         progressTimer: null,
@@ -158,7 +162,9 @@
                 deviceName: state.deviceInfo.name,
                 deviceType: state.deviceInfo.type,
                 outputMode: state.outputMode,
-                audioOutputTarget: state.audioTarget
+                audioOutputTarget: state.audioTarget,
+                audioTrackIndex: state.audioTrackIndex,
+                audioDelayMs: state.audioDelayMs
             });
             sendWs({ type: "SYNC_PING", clientTs: Date.now() });
         };
@@ -213,6 +219,8 @@
             volume: parseFloat($("volumeSlider").value),
             outputMode: state.outputMode,
             audioOutputTarget: state.audioTarget,
+            audioTrackIndex: state.audioTrackIndex,
+            audioDelayMs: state.audioDelayMs,
             subtitleIndex: state.subtitleIndex,
             isFullscreen: !!document.fullscreenElement,
             clientTimestampMs: Date.now()
@@ -416,6 +424,9 @@
         const detail = await apiGet(`/api/media/${mediaId}?deviceId=${encodeURIComponent(state.deviceId)}`);
         state.currentMedia = detail;
         state.audioAnchorSec = 0;
+        state.audioTrackIndex = 0;
+        state.hybridAudioActive = false;
+        revokeLocalSubBlobs();
 
         $("playerTitle").textContent = detail.title;
         $("playerSubtitleMeta").textContent = formatMetaLine(detail);
@@ -424,6 +435,22 @@
 
         $("prevBtn").classList.toggle("hidden", !detail.prevMediaId);
         $("nextBtn").classList.toggle("hidden", !detail.nextMediaId);
+
+        // Populate audio tracks (e.g. Track 1: English, Track 2: Hindi)
+        const audioSel = $("audioTrackSelect");
+        audioSel.innerHTML = "";
+        const audioTracks = detail.audioTracks || [];
+        if (audioTracks.length) {
+            audioTracks.forEach((a) => {
+                const opt = document.createElement("option");
+                opt.value = String(a.index);
+                opt.textContent = a.label;
+                audioSel.appendChild(opt);
+            });
+        } else {
+            audioSel.innerHTML = `<option value="0">Default Audio</option>`;
+        }
+        audioSel.value = "0";
 
         // Populate subtitles
         const subSel = $("subtitleSelect");
@@ -437,6 +464,7 @@
         state.subtitleIndex = -1;
         subSel.value = "-1";
 
+        updateSyncOffsetUI();
         $("playerOverlay").classList.remove("hidden");
         $("playerErrorBanner").classList.add("hidden");
 
@@ -445,16 +473,25 @@
         startPlayerTimers();
     }
 
+    function updateSyncOffsetUI() {
+        const showSync = (state.audioTarget === "ANDROID_HOST");
+        $("audioSyncGroup").classList.toggle("hidden", !showSync);
+        const sign = state.audioDelayMs >= 0 ? "+" : "";
+        $("audioSyncVal").textContent = `${sign}${state.audioDelayMs} ms`;
+    }
+
     async function applyOutputPipeline(startSec = getCurrentPlaybackSec(), autoPlay = true) {
         if (!state.currentMedia) return;
         const id = state.currentMedia.id;
         const mode = state.outputMode;
         const target = state.audioTarget;
+        const trackIdx = state.audioTrackIndex;
 
-        // Clear error
+        updateSyncOffsetUI();
         $("playerErrorBanner").classList.add("hidden");
 
         if (mode === "DISABLED") {
+            state.hybridAudioActive = false;
             unloadVideo();
             unloadAudio();
             videoEl.classList.add("hidden");
@@ -468,7 +505,7 @@
         $("disabledBanner").classList.add("hidden");
 
         if (mode === "AUDIO_ONLY") {
-            // Stop video decoding completely; use dedicated <audio> stream
+            state.hybridAudioActive = false;
             unloadVideo();
             videoEl.classList.add("hidden");
             $("audioOnlyBanner").classList.remove("hidden");
@@ -477,7 +514,7 @@
                 : "Audio-only stream active (zero video bandwidth).";
 
             state.audioAnchorSec = Math.max(0, startSec);
-            audioEl.src = withToken(`/api/stream-audio/${id}?start=${state.audioAnchorSec.toFixed(2)}`);
+            audioEl.src = withToken(`/api/stream-audio/${id}?track=${trackIdx}&start=${state.audioAnchorSec.toFixed(2)}`);
             audioEl.muted = (target !== "DEVICE");
             audioEl.volume = parseFloat($("volumeSlider").value);
             if (autoPlay) {
@@ -489,7 +526,6 @@
         }
 
         // VIDEO_AUDIO or VIDEO_ONLY
-        unloadAudio();
         $("audioOnlyBanner").classList.add("hidden");
         videoEl.classList.remove("hidden");
 
@@ -501,23 +537,57 @@
                 if (startSec > 0 && startSec < (videoEl.duration || Infinity)) {
                     videoEl.currentTime = startSec;
                 }
+                syncHybridAudioTrack(startSec, autoPlay);
                 if (autoPlay) videoEl.play().catch(() => {});
             };
         } else {
             if (Math.abs((videoEl.currentTime || 0) - startSec) > 0.75 && startSec >= 0) {
                 videoEl.currentTime = startSec;
             }
+            syncHybridAudioTrack(startSec, autoPlay);
             if (autoPlay && videoEl.paused) {
                 videoEl.play().catch(() => {});
             }
         }
 
-        // Mute browser video if VIDEO_ONLY or audio routed to Android Phone
-        const muteLocalVideo = (mode === "VIDEO_ONLY") || (target !== "DEVICE");
-        videoEl.muted = muteLocalVideo;
+        // Use hybrid demuxed <audio> when Track > 0 on PC browsers lacking video.audioTracks
+        const hasNativeAudioTracks = !!(videoEl.audioTracks && videoEl.audioTracks.length > trackIdx);
+        if (hasNativeAudioTracks && mode === "VIDEO_AUDIO" && target === "DEVICE") {
+            for (let i = 0; i < videoEl.audioTracks.length; i++) {
+                videoEl.audioTracks[i].enabled = (i === trackIdx);
+            }
+            state.hybridAudioActive = false;
+            unloadAudio();
+            videoEl.muted = false;
+        } else if (trackIdx > 0 && mode === "VIDEO_AUDIO" && target === "DEVICE") {
+            state.hybridAudioActive = true;
+            videoEl.muted = true; // Video plays Track 0 muted; audioEl plays selected Track N
+        } else {
+            state.hybridAudioActive = false;
+            unloadAudio();
+            videoEl.muted = (mode === "VIDEO_ONLY") || (target !== "DEVICE");
+        }
+
         videoEl.volume = parseFloat($("volumeSlider").value);
         updatePlayButton(!videoEl.paused || autoPlay);
         emitSyncState("STATE_UPDATE");
+    }
+
+    function syncHybridAudioTrack(sec, autoPlay) {
+        if (!state.currentMedia) return;
+        const hasNative = !!(videoEl.audioTracks && videoEl.audioTracks.length > state.audioTrackIndex);
+        if (!hasNative && state.audioTrackIndex > 0 && state.outputMode === "VIDEO_AUDIO" && state.audioTarget === "DEVICE") {
+            state.hybridAudioActive = true;
+            videoEl.muted = true;
+            state.audioAnchorSec = Math.max(0, sec);
+            audioEl.src = withToken(`/api/stream-audio/${state.currentMedia.id}?track=${state.audioTrackIndex}&start=${state.audioAnchorSec.toFixed(2)}`);
+            audioEl.muted = false;
+            audioEl.volume = parseFloat($("volumeSlider").value);
+            if (autoPlay) audioEl.play().catch(() => {});
+        } else {
+            state.hybridAudioActive = false;
+            if (state.outputMode !== "AUDIO_ONLY") unloadAudio();
+        }
     }
 
     function attachSubtitleTracks() {
@@ -528,7 +598,7 @@
             tr.kind = "subtitles";
             tr.label = s.displayName;
             tr.srclang = (s.language || "en").slice(0, 2).toLowerCase();
-            tr.src = withToken(`/api/subtitles/${state.currentMedia.id}?track=${s.index}`);
+            tr.src = s.localBlobUrl ? s.localBlobUrl : withToken(`/api/subtitles/${state.currentMedia.id}?track=${s.index}`);
             videoEl.appendChild(tr);
         }
         applySubtitleSelection();
@@ -539,6 +609,41 @@
         for (let i = 0; i < tracks.length; i++) {
             tracks[i].mode = (i === state.subtitleIndex) ? "showing" : "disabled";
         }
+    }
+
+    function revokeLocalSubBlobs() {
+        for (const u of state.localSubBlobUrls) URL.revokeObjectURL(u);
+        state.localSubBlobUrls = [];
+    }
+
+    function convertClientSubToVtt(text, fileName) {
+        const clean = text.replace(/\uFEFF/g, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+        const ext = fileName.split(".").pop().toLowerCase();
+        if (ext === "vtt") return clean.startsWith("WEBVTT") ? clean : `WEBVTT\n\n${clean}`;
+        if (ext === "srt") {
+            const converted = clean
+                .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2")
+                .replace(/<[^>]+>/g, "");
+            return `WEBVTT\n\n${converted}`;
+        }
+        // Basic ASS/SSA client-side conversion
+        const lines = clean.split("\n").filter(l => l.startsWith("Dialogue:"));
+        const out = ["WEBVTT", ""];
+        for (const line of lines) {
+            const parts = line.slice(9).trim().split(",");
+            if (parts.length < 10) continue;
+            const start = normalizeAssTime(parts[1].trim());
+            const end = normalizeAssTime(parts[2].trim());
+            const body = parts.slice(9).join(",").replace(/\{[^}]*}/g, "").replace(/\\N/g, "\n");
+            out.push(`${start} --> ${end}`, body, "");
+        }
+        return out.join("\n");
+    }
+
+    function normalizeAssTime(t) {
+        const m = t.match(/(\d+):(\d{2}):(\d{2})\.(\d{2})/);
+        if (!m) return "00:00:00.000";
+        return `${m[1].padStart(2, "0")}:${m[2]}:${m[3]}.${m[4]}0`;
     }
 
     function unloadVideo() {
@@ -583,9 +688,11 @@
         if (!el) return;
         if (el.paused) {
             el.play().catch(() => {});
+            if (state.hybridAudioActive) audioEl.play().catch(() => {});
             updatePlayButton(true);
         } else {
             el.pause();
+            if (state.hybridAudioActive) audioEl.pause();
             updatePlayButton(false);
         }
         emitSyncState("STATE_UPDATE");
@@ -598,7 +705,11 @@
             const wasPlaying = !audioEl.paused;
             applyOutputPipeline(clamped, wasPlaying);
         } else if (state.outputMode !== "DISABLED") {
+            const wasPlaying = !videoEl.paused;
             videoEl.currentTime = clamped;
+            if (state.hybridAudioActive) {
+                syncHybridAudioTrack(clamped, wasPlaying);
+            }
             emitSyncState("STATE_UPDATE");
         }
     }
@@ -606,8 +717,10 @@
     function closePlayer() {
         saveProgressNow();
         stopPlayerTimers();
+        state.hybridAudioActive = false;
         unloadVideo();
         unloadAudio();
+        revokeLocalSubBlobs();
         if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
         $("playerOverlay").classList.add("hidden");
         sendWs({
@@ -631,10 +744,10 @@
                 const el = getActiveMediaElement();
                 if (el) {
                     el.play().then(() => {
+                        if (state.hybridAudioActive) audioEl.play().catch(() => {});
                         updatePlayButton(true);
                         emitSyncState("STATE_UPDATE");
                     }).catch(() => {
-                        // Browser autoplay may require muted playback first
                         el.muted = true;
                         el.play().then(() => {
                             updatePlayButton(true);
@@ -647,6 +760,7 @@
             case "PAUSE": {
                 const el = getActiveMediaElement();
                 if (el) el.pause();
+                if (state.hybridAudioActive) audioEl.pause();
                 updatePlayButton(false);
                 emitSyncState("STATE_UPDATE");
                 break;
@@ -688,6 +802,16 @@
                     }
                     applyOutputPipeline(getCurrentPlaybackSec(), isMediaPlaying());
                 }
+                break;
+            case "SET_AUDIO_TRACK":
+                state.audioTrackIndex = Number(cmd.audioTrackIndex ?? 0);
+                $("audioTrackSelect").value = String(state.audioTrackIndex);
+                applyOutputPipeline(getCurrentPlaybackSec(), isMediaPlaying());
+                break;
+            case "SET_AUDIO_DELAY":
+                state.audioDelayMs = Number(cmd.audioDelayMs ?? 0);
+                updateSyncOffsetUI();
+                emitSyncState("STATE_UPDATE");
                 break;
             case "SET_SUBTITLE":
                 state.subtitleIndex = Number(cmd.subtitleIndex ?? -1);
@@ -841,21 +965,90 @@
             applyOutputPipeline(getCurrentPlaybackSec(), isMediaPlaying());
         };
 
+        $("audioTrackSelect").onchange = () => {
+            state.audioTrackIndex = Number($("audioTrackSelect").value);
+            applyOutputPipeline(getCurrentPlaybackSec(), isMediaPlaying());
+        };
+
+        $("syncMinusBtn").onclick = () => {
+            state.audioDelayMs = Math.max(-1500, state.audioDelayMs - 50);
+            updateSyncOffsetUI();
+            emitSyncState("STATE_UPDATE");
+        };
+        $("syncPlusBtn").onclick = () => {
+            state.audioDelayMs = Math.min(1500, state.audioDelayMs + 50);
+            updateSyncOffsetUI();
+            emitSyncState("STATE_UPDATE");
+        };
+
         $("subtitleSelect").onchange = () => {
             state.subtitleIndex = Number($("subtitleSelect").value);
             applySubtitleSelection();
             emitSyncState("STATE_UPDATE");
         };
 
-        videoEl.onplay = () => { updatePlayButton(true); emitSyncState("STATE_UPDATE"); };
-        videoEl.onpause = () => { updatePlayButton(false); emitSyncState("STATE_UPDATE"); };
+        $("loadLocalSubBtn").onclick = () => $("localSubFileInput").click();
+        $("localSubFileInput").onchange = async (e) => {
+            const file = e.target.files?.[0];
+            if (!file || !state.currentMedia) return;
+            const text = await file.text();
+            const vtt = convertClientSubToVtt(text, file.name);
+            const blobUrl = URL.createObjectURL(new Blob([vtt], { type: "text/vtt" }));
+            state.localSubBlobUrls.push(blobUrl);
+
+            state.currentMedia.subtitles = state.currentMedia.subtitles || [];
+            const newIdx = state.currentMedia.subtitles.length;
+            state.currentMedia.subtitles.push({
+                index: newIdx,
+                displayName: `PC File: ${file.name}`,
+                language: "local",
+                format: "vtt",
+                localBlobUrl: blobUrl
+            });
+
+            const opt = document.createElement("option");
+            opt.value = String(newIdx);
+            opt.textContent = `PC File: ${file.name}`;
+            $("subtitleSelect").appendChild(opt);
+            state.subtitleIndex = newIdx;
+            $("subtitleSelect").value = String(newIdx);
+            attachSubtitleTracks();
+            e.target.value = "";
+        };
+
+        videoEl.onplay = () => {
+            updatePlayButton(true);
+            if (state.hybridAudioActive) audioEl.play().catch(() => {});
+            emitSyncState("STATE_UPDATE");
+        };
+        videoEl.onpause = () => {
+            updatePlayButton(false);
+            if (state.hybridAudioActive) audioEl.pause();
+            emitSyncState("STATE_UPDATE");
+        };
+        videoEl.onwaiting = () => {
+            if (state.hybridAudioActive && !audioEl.paused) audioEl.pause();
+        };
+        videoEl.onplaying = () => {
+            if (state.hybridAudioActive && audioEl.paused) audioEl.play().catch(() => {});
+        };
         videoEl.onerror = () => {
             $("playerErrorBanner").textContent = "Playback error: this browser may not support the video codec.";
             $("playerErrorBanner").classList.remove("hidden");
         };
 
-        audioEl.onplay = () => { updatePlayButton(true); emitSyncState("STATE_UPDATE"); };
-        audioEl.onpause = () => { updatePlayButton(false); emitSyncState("STATE_UPDATE"); };
+        audioEl.onplay = () => {
+            if (state.outputMode === "AUDIO_ONLY") {
+                updatePlayButton(true);
+                emitSyncState("STATE_UPDATE");
+            }
+        };
+        audioEl.onpause = () => {
+            if (state.outputMode === "AUDIO_ONLY") {
+                updatePlayButton(false);
+                emitSyncState("STATE_UPDATE");
+            }
+        };
 
         document.addEventListener("keydown", (e) => {
             if ($("playerOverlay").classList.contains("hidden")) return;

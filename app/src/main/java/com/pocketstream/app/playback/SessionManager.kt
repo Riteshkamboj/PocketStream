@@ -12,10 +12,6 @@ import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
-/**
- * Coordinates independent playback sessions across connected devices (PC, tablets, phones),
- * the local Android player, and the AndroidAudioSyncEngine when audio is routed to the phone.
- */
 class SessionManager(
     private val repository: MediaRepository,
     private val audioSyncEngine: AndroidAudioSyncEngine
@@ -73,6 +69,8 @@ class SessionManager(
         volume: Float?,
         outputMode: OutputMode?,
         audioOutputTarget: AudioOutputTarget?,
+        audioTrackIndex: Int? = null,
+        audioDelayMs: Long? = null,
         subtitleIndex: Int?,
         isFullscreen: Boolean?,
         clientTimestampMs: Long = 0L,
@@ -81,6 +79,9 @@ class SessionManager(
         val prev = sessions[sessionId]
         val resolvedMediaId = if (clearMedia) null else (mediaId ?: prev?.mediaId)
         val mediaItem = resolvedMediaId?.let { repository.getMediaById(it) }
+        val nowMs = System.currentTimeMillis()
+        // Calibrate wall-clock difference between remote browser and phone
+        val computedOffset = if (clientTimestampMs > 0L) (nowMs - clientTimestampMs) else (prev?.clockOffsetMs ?: 0L)
 
         val updated = DeviceSession(
             sessionId = sessionId,
@@ -96,10 +97,13 @@ class SessionManager(
             volume = volume ?: prev?.volume ?: 1.0f,
             outputMode = outputMode ?: prev?.outputMode ?: OutputMode.VIDEO_AUDIO,
             audioOutputTarget = audioOutputTarget ?: prev?.audioOutputTarget ?: AudioOutputTarget.DEVICE,
+            audioTrackIndex = audioTrackIndex ?: prev?.audioTrackIndex ?: 0,
+            audioDelayMs = audioDelayMs ?: prev?.audioDelayMs ?: 0L,
+            clockOffsetMs = computedOffset,
             subtitleIndex = subtitleIndex ?: prev?.subtitleIndex ?: -1,
             isFullscreen = isFullscreen ?: prev?.isFullscreen ?: false,
-            connectedAtMs = prev?.connectedAtMs ?: System.currentTimeMillis(),
-            lastSyncAtMs = System.currentTimeMillis(),
+            connectedAtMs = prev?.connectedAtMs ?: nowMs,
+            lastSyncAtMs = nowMs,
             isOnline = true
         )
         sessions[sessionId] = updated
@@ -136,7 +140,10 @@ class SessionManager(
                     remoteSpeed = session.speed,
                     isPlaying = session.isPlaying,
                     remoteTimestampMs = clientTimestampMs,
-                    clockOffsetMs = 0L
+                    clockOffsetMs = session.clockOffsetMs,
+                    audioTrackIndex = session.audioTrackIndex,
+                    audioDelayMs = session.audioDelayMs,
+                    applyPcDisplayLag = true
                 )
                 audioSyncEngine.setVolume(session.volume)
             }
@@ -154,7 +161,6 @@ class SessionManager(
         val session = sessions[sessionId]
         val action = command.optString("action")
 
-        // Optimistically update session snapshot so UI & phone audio react instantaneously
         if (session != null) {
             var next = session
             when (action) {
@@ -174,11 +180,13 @@ class SessionManager(
                     }
                     next = session.copy(audioOutputTarget = target, outputMode = mode)
                 }
+                "SET_AUDIO_TRACK" -> next = session.copy(audioTrackIndex = command.optInt("audioTrackIndex", 0).coerceAtLeast(0))
+                "SET_AUDIO_DELAY" -> next = session.copy(audioDelayMs = command.optLong("audioDelayMs", 0L).coerceIn(-1500L, 1500L))
                 "SET_SUBTITLE" -> next = session.copy(subtitleIndex = command.optInt("subtitleIndex", -1))
             }
             if (next !== session) {
                 sessions[sessionId] = next
-                handleAndroidAudioRouting(next, System.currentTimeMillis())
+                handleAndroidAudioRouting(next, System.currentTimeMillis() - next.clockOffsetMs)
                 publishSnapshot()
             }
         }
@@ -190,7 +198,6 @@ class SessionManager(
             put("payload", command)
         }.toString()
 
-        // Never write to Socket on the Android Main Thread (avoids NetworkOnMainThreadException!)
         wsWriteExecutor.execute {
             try {
                 com.pocketstream.app.server.WebSocketHandler.writeText(out, envelope)

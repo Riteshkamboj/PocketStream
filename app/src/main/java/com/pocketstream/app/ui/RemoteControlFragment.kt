@@ -1,5 +1,6 @@
 package com.pocketstream.app.ui
 
+import android.net.Uri
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -10,10 +11,14 @@ import androidx.lifecycle.lifecycleScope
 import com.pocketstream.app.PocketStreamApp
 import com.pocketstream.app.R
 import com.pocketstream.app.model.AudioOutputTarget
+import com.pocketstream.app.model.AudioTrackInfo
 import com.pocketstream.app.model.DeviceSession
 import com.pocketstream.app.model.OutputMode
 import com.pocketstream.app.playback.SessionManager
+import com.pocketstream.app.scanner.MediaTrackInspector
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 class RemoteControlFragment : Fragment() {
@@ -32,6 +37,10 @@ class RemoteControlFragment : Fragment() {
     private lateinit var btnPlayPause: Button
     private lateinit var spinnerOutputMode: Spinner
     private lateinit var spinnerAudioTarget: Spinner
+    private lateinit var spinnerAudioTrack: Spinner
+    private lateinit var syncDelaySection: View
+    private lateinit var tvSyncDelayLabel: TextView
+    private lateinit var seekSyncDelay: SeekBar
     private lateinit var spinnerSubtitle: Spinner
 
     private var sessions: List<DeviceSession> = emptyList()
@@ -39,9 +48,9 @@ class RemoteControlFragment : Fragment() {
     private var suppressSpinnerEvents = false
     private var seekingTimeline = false
 
-    // Cache spinner keys so 1-second SYNC_TICK never resets open dropdowns
     private var lastDeviceAdapterKey: String = ""
-    private var lastSubtitleMediaId: Long? = -999L
+    private var lastTrackMediaId: Long? = -999L
+    private var currentAudioTracks: List<AudioTrackInfo> = emptyList()
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -66,6 +75,10 @@ class RemoteControlFragment : Fragment() {
         btnPlayPause = view.findViewById(R.id.btnRemotePlayPause)
         spinnerOutputMode = view.findViewById(R.id.spinnerRemoteOutputMode)
         spinnerAudioTarget = view.findViewById(R.id.spinnerRemoteAudioTarget)
+        spinnerAudioTrack = view.findViewById(R.id.spinnerRemoteAudioTrack)
+        syncDelaySection = view.findViewById(R.id.syncDelaySection)
+        tvSyncDelayLabel = view.findViewById(R.id.tvSyncDelayLabel)
+        seekSyncDelay = view.findViewById(R.id.seekSyncDelay)
         spinnerSubtitle = view.findViewById(R.id.spinnerRemoteSubtitle)
 
         setupStaticSpinners()
@@ -74,7 +87,6 @@ class RemoteControlFragment : Fragment() {
         viewLifecycleOwner.lifecycleScope.launch {
             app.sessionManager.sessionList.collect { list ->
                 if (!isAdded) return@collect
-                // Only show Local Phone Player in the dropdown if it is playing something OR no remote device is connected
                 val remote = list.filter { it.sessionId != SessionManager.LOCAL_PHONE_SESSION_ID }
                 val local = list.firstOrNull { it.sessionId == SessionManager.LOCAL_PHONE_SESSION_ID }
                 sessions = buildList {
@@ -97,7 +109,7 @@ class RemoteControlFragment : Fragment() {
                     tvAudioSyncDetail.text = if (st.error != null) {
                         st.error
                     } else {
-                        "Pos ${formatTime(st.positionMs)} • Drift ${st.driftMs} ms • ${if (st.isPlaying) "Playing" else "Paused"}"
+                        "Pos ${formatTime(st.positionMs)} • Drift ${st.driftMs} ms • Delay ${formatSignedMs(st.audioDelayMs)} • ${if (st.isPlaying) "Playing" else "Paused"}"
                     }
                 } else {
                     audioSyncBanner.visibility = View.GONE
@@ -122,7 +134,7 @@ class RemoteControlFragment : Fragment() {
             override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
                 if (suppressSpinnerEvents) return
                 selectedSessionId = sessions.getOrNull(pos)?.sessionId
-                lastSubtitleMediaId = -999L
+                lastTrackMediaId = -999L
                 renderSelectedSession()
             }
             override fun onNothingSelected(p: AdapterView<*>?) {}
@@ -142,6 +154,14 @@ class RemoteControlFragment : Fragment() {
                 if (suppressSpinnerEvents) return
                 val target = AudioOutputTarget.entries[pos]
                 sendCmd(JSONObject().put("action", "SET_AUDIO_TARGET").put("audioOutputTarget", target.wireValue))
+            }
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+
+        spinnerAudioTrack.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                if (suppressSpinnerEvents) return
+                sendCmd(JSONObject().put("action", "SET_AUDIO_TRACK").put("audioTrackIndex", pos))
             }
             override fun onNothingSelected(p: AdapterView<*>?) {}
         }
@@ -189,6 +209,32 @@ class RemoteControlFragment : Fragment() {
         }
         view.findViewById<Button>(R.id.btnRemoteFullscreen).setOnClickListener {
             sendCmd(JSONObject().put("action", "TOGGLE_FULLSCREEN"))
+        }
+
+        // Sync Delay: progress 0..40 maps to -1000ms..+1000ms (step 50ms, 20 = 0ms)
+        seekSyncDelay.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    val delayMs = (progress - 20) * 50L
+                    tvSyncDelayLabel.text = "AUDIO SYNC DELAY: ${formatSignedMs(delayMs)} (Increase if audio plays before video)"
+                }
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {
+                val delayMs = ((sb?.progress ?: 20) - 20) * 50L
+                sendCmd(JSONObject().put("action", "SET_AUDIO_DELAY").put("audioDelayMs", delayMs))
+            }
+        })
+
+        view.findViewById<Button>(R.id.btnDelayMinus).setOnClickListener {
+            val curDelay = getSelectedSession()?.audioDelayMs ?: 0L
+            val next = (curDelay - 100L).coerceIn(-1000L, 1000L)
+            sendCmd(JSONObject().put("action", "SET_AUDIO_DELAY").put("audioDelayMs", next))
+        }
+        view.findViewById<Button>(R.id.btnDelayPlus).setOnClickListener {
+            val curDelay = getSelectedSession()?.audioDelayMs ?: 0L
+            val next = (curDelay + 100L).coerceIn(-1000L, 1000L)
+            sendCmd(JSONObject().put("action", "SET_AUDIO_DELAY").put("audioDelayMs", next))
         }
 
         seekTimeline.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -276,22 +322,52 @@ class RemoteControlFragment : Fragment() {
         spinnerOutputMode.setSelection(OutputMode.entries.indexOf(s.outputMode).coerceAtLeast(0))
         spinnerAudioTarget.setSelection(AudioOutputTarget.entries.indexOf(s.audioOutputTarget).coerceAtLeast(0))
 
-        if (lastSubtitleMediaId != s.mediaId) {
-            lastSubtitleMediaId = s.mediaId
-            val subLabels = mutableListOf("Off")
-            if (s.mediaId != null) {
-                subLabels.addAll(app.repository.getSubtitlesForMedia(s.mediaId).map { it.displayName })
-            }
-            spinnerSubtitle.adapter = ArrayAdapter(
-                requireContext(),
-                android.R.layout.simple_spinner_dropdown_item,
-                subLabels
-            )
+        syncDelaySection.visibility = if (s.audioOutputTarget == AudioOutputTarget.ANDROID_HOST) View.VISIBLE else View.GONE
+        tvSyncDelayLabel.text = "AUDIO SYNC DELAY: ${formatSignedMs(s.audioDelayMs)} (Increase if audio plays before video)"
+        seekSyncDelay.progress = ((s.audioDelayMs / 50L) + 20L).toInt().coerceIn(0, 40)
+
+        if (lastTrackMediaId != s.mediaId) {
+            lastTrackMediaId = s.mediaId
+            loadTracksForMedia(s.mediaId, s.audioTrackIndex, s.subtitleIndex)
+        } else {
+            val audioCount = spinnerAudioTrack.adapter?.count ?: 1
+            spinnerAudioTrack.setSelection(s.audioTrackIndex.coerceIn(0, (audioCount - 1).coerceAtLeast(0)))
+            val subCount = spinnerSubtitle.adapter?.count ?: 1
+            spinnerSubtitle.setSelection((s.subtitleIndex + 1).coerceIn(0, (subCount - 1).coerceAtLeast(0)))
         }
-        val subCount = spinnerSubtitle.adapter?.count ?: 1
-        val subSel = (s.subtitleIndex + 1).coerceIn(0, (subCount - 1).coerceAtLeast(0))
-        spinnerSubtitle.setSelection(subSel)
         suppressSpinnerEvents = false
+    }
+
+    private fun loadTracksForMedia(mediaId: Long?, selectedAudioIdx: Int, selectedSubIdx: Int) {
+        if (mediaId == null) {
+            spinnerAudioTrack.adapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_dropdown_item, listOf("Default"))
+            spinnerSubtitle.adapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_dropdown_item, listOf("Off"))
+            return
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            val (audioList, subLabels) = withContext(Dispatchers.IO) {
+                val item = app.repository.getMediaById(mediaId)
+                val audios = if (item != null) {
+                    MediaTrackInspector.listAudioTracks(requireContext(), Uri.parse(item.uri))
+                } else emptyList()
+                val dbSubs = app.repository.getSubtitlesForMedia(mediaId).toMutableList()
+                if (item != null && dbSubs.none { it.uri.startsWith("embedded://") }) {
+                    dbSubs += MediaTrackInspector.listEmbeddedSubtitles(requireContext(), mediaId, Uri.parse(item.uri))
+                }
+                audios to (listOf("Off") + dbSubs.map { it.displayName })
+            }
+            if (!isAdded || lastTrackMediaId != mediaId) return@launch
+
+            suppressSpinnerEvents = true
+            currentAudioTracks = audioList
+            val audioLabels = if (audioList.isEmpty()) listOf("Default Audio") else audioList.map { it.label }
+            spinnerAudioTrack.adapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_dropdown_item, audioLabels)
+            spinnerAudioTrack.setSelection(selectedAudioIdx.coerceIn(0, audioLabels.lastIndex))
+
+            spinnerSubtitle.adapter = ArrayAdapter(requireContext(), android.R.layout.simple_spinner_dropdown_item, subLabels)
+            spinnerSubtitle.setSelection((selectedSubIdx + 1).coerceIn(0, subLabels.lastIndex))
+            suppressSpinnerEvents = false
+        }
     }
 
     private fun getSelectedSession(): DeviceSession? =
@@ -304,6 +380,8 @@ class RemoteControlFragment : Fragment() {
             Toast.makeText(requireContext(), "Device WebSocket disconnected", Toast.LENGTH_SHORT).show()
         }
     }
+
+    private fun formatSignedMs(ms: Long): String = if (ms >= 0) "+${ms} ms" else "$ms ms"
 
     private fun formatTime(ms: Long): String {
         val sec = (ms / 1000L).coerceAtLeast(0L)

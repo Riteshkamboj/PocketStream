@@ -21,9 +21,11 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.pocketstream.app.PocketStreamApp
 import com.pocketstream.app.R
 import com.pocketstream.app.model.AudioOutputTarget
+import com.pocketstream.app.model.AudioTrackInfo
 import com.pocketstream.app.model.MediaItem
 import com.pocketstream.app.model.OutputMode
 import com.pocketstream.app.model.SubtitleTrack
+import com.pocketstream.app.scanner.MediaTrackInspector
 import com.pocketstream.app.scanner.SubtitleConverter
 import com.pocketstream.app.scanner.SubtitleCue
 import org.json.JSONObject
@@ -31,8 +33,8 @@ import java.nio.charset.StandardCharsets
 
 /**
  * Fullscreen local Android player supporting Video+Audio, Video-Only, Audio-Only (via
- * AndroidAudioSyncEngine without video decoding), Disabled mode, local subtitles (.srt/.vtt/.ass/.ssa),
- * and Remote Control commands from SessionManager.
+ * AndroidAudioSyncEngine without video decoding), Disabled mode, multi-audio track switching,
+ * local/embedded subtitles (.srt/.vtt/.ass/.ssa), and Remote Control commands from SessionManager.
  */
 class LocalPlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
@@ -50,6 +52,7 @@ class LocalPlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var seekBar: SeekBar
     private lateinit var btnPlayPause: Button
     private lateinit var btnOutputMode: Button
+    private lateinit var btnAudioTrack: Button
     private lateinit var btnSubs: Button
     private lateinit var btnPrev: Button
     private lateinit var btnNext: Button
@@ -59,6 +62,8 @@ class LocalPlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var mediaPlayer: MediaPlayer? = null
     private var surfaceReady = false
     private var outputMode = OutputMode.VIDEO_AUDIO
+    private var audioTracks: List<AudioTrackInfo> = emptyList()
+    private var selectedAudioTrackIdx = 0
     private var subtitleTracks: List<SubtitleTrack> = emptyList()
     private var activeCues: List<SubtitleCue> = emptyList()
     private var selectedSubIdx = -1
@@ -107,6 +112,7 @@ class LocalPlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         seekBar = findViewById(R.id.seekPlayer)
         btnPlayPause = findViewById(R.id.btnPlayerPlayPause)
         btnOutputMode = findViewById(R.id.btnPlayerOutputMode)
+        btnAudioTrack = findViewById(R.id.btnPlayerAudioTrack)
         btnSubs = findViewById(R.id.btnPlayerSubs)
         btnPrev = findViewById(R.id.btnPlayerPrev)
         btnNext = findViewById(R.id.btnPlayerNext)
@@ -125,6 +131,7 @@ class LocalPlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         findViewById<Button>(R.id.btnPlayerFwd).setOnClickListener { seekBy(10_000L) }
         btnPlayPause.setOnClickListener { togglePlayPause() }
         btnOutputMode.setOnClickListener { cycleOutputMode() }
+        btnAudioTrack.setOnClickListener { showAudioTrackPicker() }
         btnSubs.setOnClickListener { showSubtitlePicker() }
         btnPrev.setOnClickListener { prevMediaId?.let { loadMedia(it) } }
         btnNext.setOnClickListener { nextMediaId?.let { loadMedia(it) } }
@@ -163,7 +170,15 @@ class LocalPlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
         mediaItem = item
         tvTitle.text = item.title
-        subtitleTracks = app.repository.getSubtitlesForMedia(item.id)
+        selectedAudioTrackIdx = 0
+        audioTracks = MediaTrackInspector.listAudioTracks(this, Uri.parse(item.uri))
+        btnAudioTrack.visibility = if (audioTracks.size > 1) View.VISIBLE else View.GONE
+
+        val dbSubs = app.repository.getSubtitlesForMedia(item.id).toMutableList()
+        if (dbSubs.none { it.uri.startsWith("embedded://") }) {
+            dbSubs += MediaTrackInspector.listEmbeddedSubtitles(this, item.id, Uri.parse(item.uri))
+        }
+        subtitleTracks = dbSubs
         activeCues = emptyList()
         selectedSubIdx = -1
 
@@ -365,6 +380,51 @@ class LocalPlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         syncSessionState()
     }
 
+    private fun showAudioTrackPicker() {
+        val labels = if (audioTracks.isEmpty()) listOf("Default Audio") else audioTracks.map { it.label }
+        AlertDialog.Builder(this)
+            .setTitle("Audio Track")
+            .setSingleChoiceItems(labels.toTypedArray(), selectedAudioTrackIdx.coerceIn(0, labels.lastIndex)) { dlg, which ->
+                selectAudioTrack(which)
+                dlg.dismiss()
+            }
+            .show()
+    }
+
+    private fun selectAudioTrack(audioOrderIdx: Int) {
+        selectedAudioTrackIdx = audioOrderIdx.coerceAtLeast(0)
+        val item = mediaItem ?: return
+        if (outputMode == OutputMode.AUDIO_ONLY) {
+            val st = app.audioSyncEngine.state.value
+            app.audioSyncEngine.startOrSync(
+                mediaId = item.id,
+                uriString = item.uri,
+                title = item.title,
+                linkedSession = SessionManager.LOCAL_PHONE_SESSION_ID,
+                remotePositionMs = st.positionMs,
+                remoteSpeed = 1.0f,
+                isPlaying = st.isPlaying,
+                remoteTimestampMs = System.currentTimeMillis(),
+                clockOffsetMs = 0L,
+                audioTrackIndex = selectedAudioTrackIdx,
+                applyPcDisplayLag = false
+            )
+            return
+        }
+        val mp = mediaPlayer ?: return
+        if (!isPrepared) return
+        runCatching {
+            val tracks = mp.trackInfo
+            val audioIndices = mutableListOf<Int>()
+            for (i in tracks.indices) {
+                if (tracks[i].trackType == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO) {
+                    audioIndices += i
+                }
+            }
+            audioIndices.getOrNull(selectedAudioTrackIdx)?.let { mp.selectTrack(it) }
+        }
+    }
+
     private fun showSubtitlePicker() {
         val labels = mutableListOf("Off")
         labels.addAll(subtitleTracks.map { it.displayName })
@@ -385,12 +445,23 @@ class LocalPlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             return
         }
         val track = subtitleTracks[trackIdx]
-        val raw = runCatching {
-            contentResolver.openInputStream(Uri.parse(track.uri))?.use {
-                it.bufferedReader(StandardCharsets.UTF_8).readText()
-            }
-        }.getOrNull() ?: ""
-        activeCues = SubtitleConverter.parseCues(raw, track.format)
+        val item = mediaItem
+        if (track.uri.startsWith("embedded://") && item != null) {
+            val extIdx = track.uri.removePrefix("embedded://").toIntOrNull() ?: -1
+            activeCues = MediaTrackInspector.extractEmbeddedSubtitleCues(
+                this,
+                Uri.parse(item.uri),
+                extIdx,
+                track.format
+            )
+        } else {
+            val raw = runCatching {
+                contentResolver.openInputStream(Uri.parse(track.uri))?.use {
+                    it.bufferedReader(StandardCharsets.UTF_8).readText()
+                }
+            }.getOrNull() ?: ""
+            activeCues = SubtitleConverter.parseCues(raw, track.format)
+        }
     }
 
     private fun handleRemoteCommand(cmd: JSONObject) {
@@ -406,6 +477,7 @@ class LocalPlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 app.audioSyncEngine.setVolume(currentVolume)
             }
             "SET_OUTPUT_MODE" -> setOutputMode(OutputMode.fromWire(cmd.optString("outputMode")))
+            "SET_AUDIO_TRACK" -> selectAudioTrack(cmd.optInt("audioTrackIndex", 0))
             "SET_SUBTITLE" -> selectSubtitleTrack(cmd.optInt("subtitleIndex", -1))
             "NEXT" -> nextMediaId?.let { loadMedia(it) }
             "PREV" -> prevMediaId?.let { loadMedia(it) }
@@ -437,7 +509,7 @@ class LocalPlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val item = mediaItem ?: return
         app.sessionManager.upsertSessionState(
             sessionId = SessionManager.LOCAL_PHONE_SESSION_ID,
-            deviceName = "This Android Phone",
+            deviceName = "Android Phone (Local Player)",
             deviceType = "LocalPhone",
             clientIp = "127.0.0.1",
             mediaId = item.id,
@@ -448,6 +520,7 @@ class LocalPlayerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             volume = currentVolume,
             outputMode = outputMode,
             audioOutputTarget = AudioOutputTarget.DEVICE,
+            audioTrackIndex = selectedAudioTrackIdx,
             subtitleIndex = selectedSubIdx,
             isFullscreen = true
         )

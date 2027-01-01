@@ -1,6 +1,7 @@
 package com.pocketstream.app.playback
 
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -10,10 +11,11 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Streams ONLY the audio track from a media file to a browser <audio> element.
+ * Streams a specific audio track (e.g. Track 0 English, Track 1 Hindi) from a media file
+ * to a browser <audio> element.
  * - For AAC tracks: demuxes frames and prepends 7-byte ADTS headers (audio/aac) with zero re-encoding.
- * - For other codecs (AC3, DTS, Vorbis, Opus, etc.): decodes to PCM and streams WAV (audio/wav).
- * Supports starting from an arbitrary timestamp (?start=seconds) for seeking.
+ * - For other codecs (AC3, EAC3, DTS, Vorbis, Opus, MP3): decodes to PCM and streams WAV (audio/wav),
+ *   deferring WAV header emission until INFO_OUTPUT_FORMAT_CHANGED so sampleRate/channels match exactly.
  */
 object AudioStreamExtractor {
 
@@ -22,30 +24,11 @@ object AudioStreamExtractor {
         24000, 22050, 16000, 12000, 11025, 8000, 7350
     )
 
-    fun probeAudioMime(context: Context, uri: Uri): Pair<String, Boolean> {
-        val extractor = MediaExtractor()
-        return try {
-            extractor.setDataSource(context, uri, null)
-            for (i in 0 until extractor.trackCount) {
-                val fmt = extractor.getTrackFormat(i)
-                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
-                if (mime.startsWith("audio/")) {
-                    val isAac = mime.equals(MediaFormat.MIMETYPE_AUDIO_AAC, ignoreCase = true)
-                    return if (isAac) "audio/aac" to true else "audio/wav" to false
-                }
-            }
-            "audio/wav" to false
-        } catch (_: Exception) {
-            "audio/wav" to false
-        } finally {
-            runCatching { extractor.release() }
-        }
-    }
-
     fun streamAudioOnly(
         context: Context,
         uri: Uri,
         startSeconds: Double,
+        audioOrderIndex: Int = 0,
         isConnectionAlive: () -> Boolean,
         writeHttpHeaders: (contentType: String) -> Unit,
         output: OutputStream
@@ -53,18 +36,19 @@ object AudioStreamExtractor {
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(context, uri, null)
-            var trackIdx = -1
-            var format: MediaFormat? = null
+            val audioTracks = mutableListOf<Pair<Int, MediaFormat>>()
             for (i in 0 until extractor.trackCount) {
                 val fmt = extractor.getTrackFormat(i)
                 val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
                 if (mime.startsWith("audio/")) {
-                    trackIdx = i
-                    format = fmt
-                    break
+                    audioTracks += i to fmt
                 }
             }
-            if (trackIdx < 0 || format == null) return
+            if (audioTracks.isEmpty()) return
+
+            val chosen = audioTracks.getOrElse(audioOrderIndex.coerceAtLeast(0)) { audioTracks.first() }
+            val trackIdx = chosen.first
+            val format = chosen.second
 
             extractor.selectTrack(trackIdx)
             val startUs = (startSeconds * 1_000_000.0).toLong().coerceAtLeast(0L)
@@ -144,13 +128,24 @@ object AudioStreamExtractor {
         output: OutputStream,
         isConnectionAlive: () -> Boolean
     ) {
-        writeHttpHeaders("audio/wav")
-        val sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-        val channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-        output.write(buildStreamingWavHeader(sampleRate, channels, 16))
-        output.flush()
-
         val codec = MediaCodec.createDecoderByType(mime)
+        var wavHeaderSent = false
+        var outPcmEncoding = AudioFormat.ENCODING_PCM_16BIT
+
+        fun ensureWavHeader(outFmt: MediaFormat) {
+            if (wavHeaderSent) return
+            wavHeaderSent = true
+            val sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            val channels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            outPcmEncoding = if (outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
+            } else AudioFormat.ENCODING_PCM_16BIT
+            writeHttpHeaders("audio/wav")
+            // Always emit standard 16-bit PCM WAV for maximum browser <audio> compatibility
+            output.write(buildStreamingWavHeader(sampleRate, channels, 16))
+            output.flush()
+        }
+
         try {
             codec.configure(format, null, null, 0)
             codec.start()
@@ -176,14 +171,29 @@ object AudioStreamExtractor {
                 }
 
                 val outIdx = codec.dequeueOutputBuffer(info, 10_000)
-                if (outIdx >= 0) {
-                    val outBuf = codec.getOutputBuffer(outIdx)
-                    if (outBuf != null && info.size > 0) {
-                        val bytes = ByteArray(info.size)
-                        outBuf.position(info.offset)
-                        outBuf.limit(info.offset + info.size)
-                        outBuf.get(bytes)
-                        output.write(bytes)
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    ensureWavHeader(codec.outputFormat)
+                } else if (outIdx >= 0) {
+                    if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && info.size > 0) {
+                        ensureWavHeader(codec.outputFormat)
+                        val outBuf = codec.getOutputBuffer(outIdx)
+                        if (outBuf != null) {
+                            outBuf.position(info.offset)
+                            outBuf.limit(info.offset + info.size)
+                            if (outPcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                                val floatBuf = outBuf.order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+                                val pcm16 = ByteBuffer.allocate(floatBuf.remaining() * 2).order(ByteOrder.LITTLE_ENDIAN)
+                                while (floatBuf.hasRemaining()) {
+                                    val s = (floatBuf.get().coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                                    pcm16.putShort(s)
+                                }
+                                output.write(pcm16.array())
+                            } else {
+                                val bytes = ByteArray(info.size)
+                                outBuf.get(bytes)
+                                output.write(bytes)
+                            }
+                        }
                     }
                     codec.releaseOutputBuffer(outIdx, false)
                     if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {

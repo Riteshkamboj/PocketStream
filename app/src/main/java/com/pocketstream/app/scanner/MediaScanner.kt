@@ -174,9 +174,17 @@ class MediaScanner(
                 }
 
                 if (mediaId > 0) {
-                    val dirSubs = subsByDir[file.parentRelativePath].orEmpty()
-                    val matchingSubs = matchSubtitles(mediaId, file.name, dirSubs)
-                    repository.replaceSubtitlesForMedia(mediaId, matchingSubs)
+                    val dirVideosCount = discoveredVideos.count { it.parentRelativePath == file.parentRelativePath }
+                    val candidateSubs = buildList {
+                        addAll(subsByDir[file.parentRelativePath].orEmpty())
+                        addAll(subsByDir["${file.parentRelativePath}/Subs"].orEmpty())
+                        addAll(subsByDir["${file.parentRelativePath}/subs"].orEmpty())
+                        addAll(subsByDir["${file.parentRelativePath}/Subtitles"].orEmpty())
+                        addAll(subsByDir["${file.parentRelativePath}/subtitles"].orEmpty())
+                    }
+                    val sidecarSubs = matchSubtitles(mediaId, file.name, candidateSubs, isSingleVideoInDir = (dirVideosCount == 1))
+                    val embeddedSubs = MediaTrackInspector.listEmbeddedSubtitles(context, mediaId, file.uri)
+                    repository.replaceSubtitlesForMedia(mediaId, sidecarSubs + embeddedSubs)
                 }
 
                 if (filesCount % 5 == 0) {
@@ -339,7 +347,8 @@ class MediaScanner(
     private fun matchSubtitles(
         mediaId: Long,
         videoFileName: String,
-        dirSubs: List<DiscoveredFile>
+        dirSubs: List<DiscoveredFile>,
+        isSingleVideoInDir: Boolean = false
     ): List<SubtitleTrack> {
         if (dirSubs.isEmpty()) return emptyList()
         val videoBase = videoFileName.substringBeforeLast('.').lowercase()
@@ -348,14 +357,22 @@ class MediaScanner(
         for (sub in dirSubs) {
             val subBase = sub.name.substringBeforeLast('.').lowercase()
             val ext = sub.name.substringAfterLast('.', "").lowercase()
-            if (subBase == videoBase || subBase.startsWith("$videoBase.")) {
-                val suffix = subBase.removePrefix(videoBase).trimStart('.')
-                val lang = suffix.ifBlank { "und" }.uppercase()
+            val inSubsSubfolder = sub.parentRelativePath.endsWith("/Subs", ignoreCase = true) ||
+                sub.parentRelativePath.endsWith("/Subtitles", ignoreCase = true)
+            val nameMatches = subBase == videoBase ||
+                subBase.startsWith("$videoBase.") ||
+                subBase.startsWith("$videoBase-") ||
+                subBase.startsWith("${videoBase}_") ||
+                (isSingleVideoInDir && (inSubsSubfolder || dirSubs.size <= 4))
+
+            if (nameMatches) {
+                val suffix = subBase.removePrefix(videoBase).trimStart('.', '-', '_')
+                val lang = suffix.ifBlank { "Subtitle" }
                 matched += SubtitleTrack(
                     mediaId = mediaId,
                     uri = sub.uri.toString(),
-                    displayName = if (suffix.isNotBlank()) "${suffix.uppercase()} ($ext)" else "Default ($ext)",
-                    language = lang,
+                    displayName = if (suffix.isNotBlank()) "${sub.name.substringBeforeLast('.')} ($ext)" else "Default ($ext)",
+                    language = lang.uppercase(),
                     format = ext
                 )
             }

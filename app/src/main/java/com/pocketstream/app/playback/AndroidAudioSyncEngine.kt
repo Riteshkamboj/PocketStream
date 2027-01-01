@@ -23,18 +23,26 @@ data class AudioSyncState(
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
     val driftMs: Long = 0L,
+    val audioTrackIndex: Int = 0,
+    val audioDelayMs: Long = 0L,
     val error: String? = null
 )
 
 /**
  * Plays ONLY the audio track of a local media URI synchronized to a remote session's clock.
  *
- * Uses Android's native MediaPlayer without a video Surface (identical audio fidelity, HE-AAC/5.1
- * downmixing, and gapless buffering as local video playback) with SEEK_CLOSEST sync and zero
- * software WSOLA pitch/time-stretch distortion. Falls back to MediaExtractor + MediaCodec +
- * AudioTrack (handling INFO_OUTPUT_FORMAT_CHANGED and PCM_FLOAT) if MediaPlayer rejects a container.
+ * - Compensates for browser display/buffer latency (~180 ms default + user-tunable audioDelayMs)
+ *   so phone audio never jumps ahead of the PC video.
+ * - Supports live multi-audio track switching (e.g. Track 0 English, Track 1 Hindi).
+ * - Uses native MediaPlayer without a video Surface for distortion-free 1.0x audio, with a
+ *   MediaCodec + AudioTrack fallback handling INFO_OUTPUT_FORMAT_CHANGED and PCM_FLOAT.
  */
 class AndroidAudioSyncEngine(private val context: Context) {
+
+    companion object {
+        // PC browser HTML5 video pipeline typically renders ~180 ms behind currentTime readouts
+        const val DEFAULT_PC_DISPLAY_LAG_MS = 180L
+    }
 
     private val _state = MutableStateFlow(AudioSyncState())
     val state: StateFlow<AudioSyncState> = _state.asStateFlow()
@@ -64,9 +72,14 @@ class AndroidAudioSyncEngine(private val context: Context) {
     private var volume: Float = 1.0f
 
     @Volatile
+    private var desiredAudioTrackIndex: Int = 0
+
+    @Volatile
+    private var desiredAudioDelayMs: Long = 0L
+
+    @Volatile
     private var pendingStartPositionMs: Long = 0L
 
-    // Primary native MediaPlayer (no Surface = audio pipeline only, crystal clear)
     @Volatile
     private var mediaPlayer: MediaPlayer? = null
 
@@ -94,21 +107,32 @@ class AndroidAudioSyncEngine(private val context: Context) {
         remoteSpeed: Float,
         isPlaying: Boolean,
         remoteTimestampMs: Long,
-        clockOffsetMs: Long
+        clockOffsetMs: Long,
+        audioTrackIndex: Int = 0,
+        audioDelayMs: Long = 0L,
+        applyPcDisplayLag: Boolean = true
     ) {
         val nowMs = System.currentTimeMillis()
         val elapsedSinceStamp = if (isPlaying && remoteTimestampMs > 0) {
-            ((nowMs + clockOffsetMs) - remoteTimestampMs).coerceIn(0L, 1500L)
+            ((nowMs - clockOffsetMs) - remoteTimestampMs).coerceIn(0L, 600L)
         } else 0L
-        val targetPosMs = (remotePositionMs + (elapsedSinceStamp * remoteSpeed).toLong()).coerceAtLeast(0L)
+        val rawRemotePosMs = remotePositionMs + (elapsedSinceStamp * remoteSpeed).toLong()
+        val baseLag = if (applyPcDisplayLag) DEFAULT_PC_DISPLAY_LAG_MS else 0L
+        // Positive audioDelayMs delays phone audio further (seeks slightly earlier in the track)
+        val targetPosMs = (rawRemotePosMs - baseLag - audioDelayMs).coerceAtLeast(0L)
 
         synchronized(lifecycleLock) {
             linkedSessionId = linkedSession
             currentTitle = title
             desiredPlaying = isPlaying
             desiredSpeed = remoteSpeed.coerceIn(0.5f, 2.0f)
+            val trackChanged = desiredAudioTrackIndex != audioTrackIndex
+            val delayChanged = desiredAudioDelayMs != audioDelayMs
+            desiredAudioTrackIndex = audioTrackIndex.coerceAtLeast(0)
+            desiredAudioDelayMs = audioDelayMs
 
             val needReload = currentMediaId != mediaId ||
+                (usingCodecFallback && trackChanged) ||
                 (!usingCodecFallback && mediaPlayer == null) ||
                 (usingCodecFallback && !codecRunning.get())
 
@@ -125,16 +149,21 @@ class AndroidAudioSyncEngine(private val context: Context) {
                     mediaTitle = title,
                     linkedSessionId = linkedSession,
                     isPlaying = isPlaying,
-                    positionMs = targetPosMs
+                    positionMs = targetPosMs,
+                    audioTrackIndex = desiredAudioTrackIndex,
+                    audioDelayMs = desiredAudioDelayMs
                 )
                 startNativeAudioPlayer(uri)
                 return
             }
 
             if (usingCodecFallback) {
-                syncCodecFallback(targetPosMs, isPlaying, linkedSession)
+                syncCodecFallback(targetPosMs, isPlaying, linkedSession, forceSeek = delayChanged)
             } else {
-                syncNativePlayer(targetPosMs, isPlaying, linkedSession)
+                if (trackChanged) {
+                    selectAudioTrackOnNativePlayer(desiredAudioTrackIndex)
+                }
+                syncNativePlayer(targetPosMs, isPlaying, linkedSession, forceSeek = delayChanged)
             }
         }
     }
@@ -160,6 +189,7 @@ class AndroidAudioSyncEngine(private val context: Context) {
                             if (mediaPlayer === preparedMp) {
                                 playerPrepared = true
                                 preparedMp.setVolume(volume, volume)
+                                selectAudioTrackInternal(preparedMp, desiredAudioTrackIndex)
                                 val startMs = pendingStartPositionMs
                                 if (startMs > 0) {
                                     runCatching {
@@ -181,13 +211,14 @@ class AndroidAudioSyncEngine(private val context: Context) {
                                     isPlaying = desiredPlaying,
                                     positionMs = startMs,
                                     driftMs = 0L,
+                                    audioTrackIndex = desiredAudioTrackIndex,
+                                    audioDelayMs = desiredAudioDelayMs,
                                     error = null
                                 )
                             }
                         }
                     }
                     mp.setOnErrorListener { _, _, _ ->
-                        // Fallback to MediaExtractor + MediaCodec if MediaPlayer fails on a container
                         synchronized(lifecycleLock) {
                             releaseMediaPlayerOnly()
                             val activeUri = currentUri
@@ -211,7 +242,36 @@ class AndroidAudioSyncEngine(private val context: Context) {
         }
     }
 
-    private fun syncNativePlayer(targetPosMs: Long, isPlaying: Boolean, linkedSession: String?) {
+    private fun selectAudioTrackOnNativePlayer(audioOrderIdx: Int) {
+        mainHandler.post {
+            synchronized(lifecycleLock) {
+                val mp = mediaPlayer ?: return@post
+                if (!playerPrepared) return@post
+                selectAudioTrackInternal(mp, audioOrderIdx)
+            }
+        }
+    }
+
+    private fun selectAudioTrackInternal(mp: MediaPlayer, audioOrderIdx: Int) {
+        runCatching {
+            val tracks = mp.trackInfo
+            val audioIndices = mutableListOf<Int>()
+            for (i in tracks.indices) {
+                if (tracks[i].trackType == MediaPlayer.TrackInfo.MEDIA_TRACK_TYPE_AUDIO) {
+                    audioIndices += i
+                }
+            }
+            val targetMpIndex = audioIndices.getOrNull(audioOrderIdx) ?: return@runCatching
+            mp.selectTrack(targetMpIndex)
+        }
+    }
+
+    private fun syncNativePlayer(
+        targetPosMs: Long,
+        isPlaying: Boolean,
+        linkedSession: String?,
+        forceSeek: Boolean = false
+    ) {
         pendingStartPositionMs = targetPosMs
         if (mediaPlayer == null || !playerPrepared) return
 
@@ -229,8 +289,7 @@ class AndroidAudioSyncEngine(private val context: Context) {
 
                 val currentPosMs = runCatching { activeMp.currentPosition.toLong() }.getOrDefault(targetPosMs)
                 val driftMs = targetPosMs - currentPosMs
-                // Keep speed clean at 1.0x (never warp audio); only seek on genuine scrub/drift > 400ms
-                if (abs(driftMs) > 400L) {
+                if (forceSeek || abs(driftMs) > 220L) {
                     runCatching {
                         activeMp.seekTo(targetPosMs, MediaPlayer.SEEK_CLOSEST)
                     }.onFailure {
@@ -243,7 +302,9 @@ class AndroidAudioSyncEngine(private val context: Context) {
                     linkedSessionId = linkedSession,
                     isPlaying = isPlaying,
                     positionMs = currentPosMs,
-                    driftMs = driftMs
+                    driftMs = driftMs,
+                    audioTrackIndex = desiredAudioTrackIndex,
+                    audioDelayMs = desiredAudioDelayMs
                 )
             }
         }
@@ -285,7 +346,7 @@ class AndroidAudioSyncEngine(private val context: Context) {
         }
     }
 
-    // --- Fixed MediaCodec + AudioTrack Fallback (handles INFO_OUTPUT_FORMAT_CHANGED & PCM_FLOAT) ---
+    // --- MediaCodec + AudioTrack Fallback ---
 
     private fun startCodecFallback(uri: Uri, startPosMs: Long) {
         stopCodecFallback()
@@ -293,17 +354,22 @@ class AndroidAudioSyncEngine(private val context: Context) {
         codecSeekTargetUs.set(startPosMs * 1000L)
         codecRunning.set(true)
         codecWorkerThread = thread(start = true, name = "PocketStream-AudioCodec") {
-            runCodecLoop(uri)
+            runCodecLoop(uri, desiredAudioTrackIndex)
         }
     }
 
-    private fun syncCodecFallback(targetPosMs: Long, isPlaying: Boolean, linkedSession: String?) {
+    private fun syncCodecFallback(
+        targetPosMs: Long,
+        isPlaying: Boolean,
+        linkedSession: String?,
+        forceSeek: Boolean = false
+    ) {
         runCatching {
             if (isPlaying) codecAudioTrackRef?.play() else codecAudioTrackRef?.pause()
         }
         val currentPosMs = codecLastPositionUs / 1000L
         val driftMs = targetPosMs - currentPosMs
-        if (abs(driftMs) > 400L) {
+        if (forceSeek || abs(driftMs) > 220L) {
             codecSeekTargetUs.set(targetPosMs * 1000L)
         }
         _state.value = _state.value.copy(
@@ -311,7 +377,9 @@ class AndroidAudioSyncEngine(private val context: Context) {
             linkedSessionId = linkedSession,
             isPlaying = isPlaying,
             positionMs = currentPosMs,
-            driftMs = driftMs
+            driftMs = driftMs,
+            audioTrackIndex = desiredAudioTrackIndex,
+            audioDelayMs = desiredAudioDelayMs
         )
     }
 
@@ -365,7 +433,7 @@ class AndroidAudioSyncEngine(private val context: Context) {
             }
     }
 
-    private fun runCodecLoop(uri: Uri) {
+    private fun runCodecLoop(uri: Uri, audioOrderIndex: Int) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
@@ -373,23 +441,21 @@ class AndroidAudioSyncEngine(private val context: Context) {
 
         try {
             extractor.setDataSource(context, uri, null)
-            var audioTrackIndex = -1
-            var inputFormat: MediaFormat? = null
+            val audioTracks = mutableListOf<Pair<Int, MediaFormat>>()
             for (i in 0 until extractor.trackCount) {
                 val fmt = extractor.getTrackFormat(i)
                 val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
                 if (mime.startsWith("audio/")) {
-                    audioTrackIndex = i
-                    inputFormat = fmt
-                    break
+                    audioTracks += i to fmt
                 }
             }
-            if (audioTrackIndex < 0 || inputFormat == null) {
+            if (audioTracks.isEmpty()) {
                 _state.value = _state.value.copy(active = false, error = "No audio track found")
                 return
             }
-
-            extractor.selectTrack(audioTrackIndex)
+            val chosen = audioTracks.getOrElse(audioOrderIndex.coerceAtLeast(0)) { audioTracks.first() }
+            extractor.selectTrack(chosen.first)
+            val inputFormat = chosen.second
             val mime = inputFormat.getString(MediaFormat.KEY_MIME)!!
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(inputFormat, null, null, 0)

@@ -8,6 +8,7 @@ import com.pocketstream.app.model.MediaItem
 import com.pocketstream.app.model.OutputMode
 import com.pocketstream.app.playback.AudioStreamExtractor
 import com.pocketstream.app.playback.SessionManager
+import com.pocketstream.app.scanner.MediaTrackInspector
 import com.pocketstream.app.scanner.SubtitleConverter
 import com.pocketstream.app.thumbnails.ThumbnailManager
 import kotlinx.coroutines.runBlocking
@@ -272,7 +273,8 @@ class PocketHttpServer(
                     return
                 }
                 val startSec = queryParams["start"]?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-                streamAudioOnly(socket, item, startSec, out)
+                val trackIdx = queryParams["track"]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                streamAudioOnly(socket, item, startSec, trackIdx, out)
             }
 
             method == "GET" && rawPath.startsWith("/api/subtitles/") -> {
@@ -427,6 +429,7 @@ class PocketHttpServer(
         socket: Socket,
         item: MediaItem,
         startSeconds: Double,
+        audioOrderIndex: Int,
         out: OutputStream
     ) {
         if (!streamSemaphore.tryAcquire()) {
@@ -440,6 +443,7 @@ class PocketHttpServer(
                 context = context,
                 uri = Uri.parse(item.uri),
                 startSeconds = startSeconds,
+                audioOrderIndex = audioOrderIndex,
                 isConnectionAlive = { running.get() && !socket.isClosed },
                 writeHttpHeaders = { contentType ->
                     val header = "HTTP/1.1 200 OK\r\n" +
@@ -459,18 +463,36 @@ class PocketHttpServer(
         }
     }
 
+    private fun getResolvedSubtitles(item: MediaItem): List<com.pocketstream.app.model.SubtitleTrack> {
+        val dbSubs = repository.getSubtitlesForMedia(item.id)
+        if (dbSubs.any { it.uri.startsWith("embedded://") }) return dbSubs
+        val embedded = MediaTrackInspector.listEmbeddedSubtitles(context, item.id, Uri.parse(item.uri))
+        return if (embedded.isEmpty()) dbSubs else dbSubs + embedded
+    }
+
     private fun serveSubtitleAsWebVtt(mediaId: Long, trackIndex: Int, out: OutputStream) {
-        val tracks = repository.getSubtitlesForMedia(mediaId)
+        val item = repository.getMediaById(mediaId)
+        val tracks = if (item != null) getResolvedSubtitles(item) else repository.getSubtitlesForMedia(mediaId)
         val track = tracks.getOrNull(trackIndex)
-        if (track == null) {
+        if (track == null || item == null) {
             sendJsonError(out, 404, "Subtitle track not found")
             return
         }
         try {
-            val raw = context.contentResolver.openInputStream(Uri.parse(track.uri))?.use {
-                it.bufferedReader(StandardCharsets.UTF_8).readText()
-            } ?: ""
-            val vtt = SubtitleConverter.toWebVtt(raw, track.format)
+            val vtt = if (track.uri.startsWith("embedded://")) {
+                val extTrackIdx = track.uri.removePrefix("embedded://").toIntOrNull() ?: -1
+                MediaTrackInspector.extractEmbeddedSubtitleWebVtt(
+                    context = context,
+                    mediaUri = Uri.parse(item.uri),
+                    extractorTrackIndex = extTrackIdx,
+                    format = track.format
+                )
+            } else {
+                val raw = context.contentResolver.openInputStream(Uri.parse(track.uri))?.use {
+                    it.bufferedReader(StandardCharsets.UTF_8).readText()
+                } ?: ""
+                SubtitleConverter.toWebVtt(raw, track.format)
+            }
             val bytes = vtt.toByteArray(StandardCharsets.UTF_8)
             val header = "HTTP/1.1 200 OK\r\n" +
                 "Content-Type: text/vtt; charset=utf-8\r\n" +
@@ -541,6 +563,8 @@ class PocketHttpServer(
                                     volume = if (json.has("volume")) json.optDouble("volume", 1.0).toFloat() else null,
                                     outputMode = if (json.has("outputMode")) OutputMode.fromWire(json.optString("outputMode")) else null,
                                     audioOutputTarget = if (json.has("audioOutputTarget")) AudioOutputTarget.fromWire(json.optString("audioOutputTarget")) else null,
+                                    audioTrackIndex = if (json.has("audioTrackIndex")) json.optInt("audioTrackIndex") else null,
+                                    audioDelayMs = if (json.has("audioDelayMs")) json.optLong("audioDelayMs") else null,
                                     subtitleIndex = if (json.has("subtitleIndex")) json.optInt("subtitleIndex") else null,
                                     isFullscreen = if (json.has("isFullscreen")) json.optBoolean("isFullscreen") else null,
                                     clientTimestampMs = json.optLong("clientTimestampMs", 0L),
@@ -611,11 +635,23 @@ class PocketHttpServer(
     }
 
     private fun buildMediaDetailJson(item: MediaItem, deviceId: String?): JSONObject {
-        val subs = repository.getSubtitlesForMedia(item.id)
+        val subs = getResolvedSubtitles(item)
+        val audioTracks = MediaTrackInspector.listAudioTracks(context, Uri.parse(item.uri))
         val history = repository.getPlaybackHistory(item.id, deviceId)
         val obj = mediaToJson(item)
         obj.put("resumePositionMs", history?.positionMs ?: 0L)
         obj.put("watched", history?.watched ?: false)
+        obj.put("audioTracks", JSONArray().apply {
+            audioTracks.forEach { a ->
+                put(JSONObject().apply {
+                    put("index", a.index)
+                    put("language", a.language)
+                    put("label", a.label)
+                    put("codec", a.codec)
+                    put("channels", a.channels)
+                })
+            }
+        })
         obj.put("subtitles", JSONArray().apply {
             subs.forEachIndexed { idx, s ->
                 put(JSONObject().apply {

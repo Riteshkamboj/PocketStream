@@ -136,10 +136,29 @@
                     </label>
 
                     <label class="ctrl-group">
-                        <span>Subtitles</span>
-                        <select id="subtitleSelect">
-                            <option value="-1">Off</option>
+                        <span>Audio Language</span>
+                        <select id="audioTrackSelect">
+                            <option value="0">Default Audio</option>
                         </select>
+                    </label>
+
+                    <div id="audioSyncGroup" class="ctrl-group hidden">
+                        <span>Phone Sync: <strong id="audioSyncVal">0 ms</strong></span>
+                        <div class="sync-btn-row">
+                            <button id="syncMinusBtn" class="btn-control" type="button" title="Audio earlier">-50ms</button>
+                            <button id="syncPlusBtn" class="btn-control" type="button" title="Delay phone audio (if audio plays before video)">+50ms</button>
+                        </div>
+                    </div>
+
+                    <label class="ctrl-group">
+                        <span>Subtitles</span>
+                        <div class="sync-btn-row">
+                            <select id="subtitleSelect">
+                                <option value="-1">Off</option>
+                            </select>
+                            <button id="loadLocalSubBtn" class="btn-control" type="button" title="Load .srt/.vtt/.ass file from this PC">+ File</button>
+                            <input id="localSubFileInput" type="file" accept=".srt,.vtt,.ass,.ssa" class="hidden" />
+                        </div>
                     </label>
 
                     <label class="ctrl-group">

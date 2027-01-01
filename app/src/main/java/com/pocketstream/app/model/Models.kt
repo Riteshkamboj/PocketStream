@@ -136,6 +136,15 @@ data class ContinueWatchingItem(
     val history: PlaybackHistoryEntry
 )
 
+data class AudioTrackInfo(
+    val index: Int,
+    val extractorTrackIndex: Int,
+    val language: String,
+    val label: String,
+    val codec: String,
+    val channels: Int
+)
+
 data class DeviceSession(
     val sessionId: String,
     val deviceName: String,
@@ -150,6 +159,9 @@ data class DeviceSession(
     val volume: Float = 1.0f,
     val outputMode: OutputMode = OutputMode.VIDEO_AUDIO,
     val audioOutputTarget: AudioOutputTarget = AudioOutputTarget.DEVICE,
+    val audioTrackIndex: Int = 0,
+    val audioDelayMs: Long = 0L,
+    val clockOffsetMs: Long = 0L,
     val subtitleIndex: Int = -1,
     val isFullscreen: Boolean = false,
     val connectedAtMs: Long = System.currentTimeMillis(),
