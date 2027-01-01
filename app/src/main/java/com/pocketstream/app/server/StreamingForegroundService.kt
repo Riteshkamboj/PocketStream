@@ -63,33 +63,36 @@ class StreamingForegroundService : Service() {
 
         acquireWakeLock()
 
-        try {
-            if (!app.httpServer.isRunning()) {
-                app.httpServer.start(settings.serverPort, settings.maxSimultaneousStreams)
+        Thread({
+            try {
+                if (!app.httpServer.isRunning()) {
+                    app.httpServer.start(settings.serverPort, settings.maxSimultaneousStreams)
+                }
+                val ips = discoverLocalIps()
+                val urls = ips.map { "http://$it:${app.httpServer.port}" }
+                _status.value = ServerStatus(
+                    running = true,
+                    urls = urls,
+                    port = app.httpServer.port,
+                    pin = app.httpServer.securityManager.currentPin,
+                    requirePin = app.httpServer.securityManager.requirePin
+                )
+                val summaryUrl = urls.firstOrNull() ?: "http://192.168.43.1:${app.httpServer.port}"
+                val pinSuffix = if (app.httpServer.securityManager.requirePin) {
+                    " • PIN ${app.httpServer.securityManager.currentPin}"
+                } else ""
+                val nm = getSystemService(NotificationManager::class.java)
+                nm.notify(NOTIF_ID, buildNotification("$summaryUrl$pinSuffix"))
+            } catch (e: Exception) {
+                _status.value = ServerStatus(
+                    running = false,
+                    port = settings.serverPort,
+                    error = "Failed to start server on port ${settings.serverPort}: ${e.message}"
+                )
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
             }
-            val ips = discoverLocalIps()
-            val urls = ips.map { "http://$it:${app.httpServer.port}" }
-            _status.value = ServerStatus(
-                running = true,
-                urls = urls,
-                port = app.httpServer.port,
-                pin = app.httpServer.securityManager.currentPin,
-                requirePin = app.httpServer.securityManager.requirePin
-            )
-            val summaryUrl = urls.firstOrNull() ?: "http://192.168.43.1:${app.httpServer.port}"
-            val pinSuffix = if (app.httpServer.securityManager.requirePin) {
-                " • PIN ${app.httpServer.securityManager.currentPin}"
-            } else ""
-            val nm = getSystemService(NotificationManager::class.java)
-            nm.notify(NOTIF_ID, buildNotification("$summaryUrl$pinSuffix"))
-        } catch (e: Exception) {
-            _status.value = ServerStatus(
-                running = false,
-                port = settings.serverPort,
-                error = "Failed to start server on port ${settings.serverPort}: ${e.message}"
-            )
-            stopSelf()
-        }
+        }, "PocketStream-ServerStart").start()
     }
 
     private fun stopServerAndSelf() {

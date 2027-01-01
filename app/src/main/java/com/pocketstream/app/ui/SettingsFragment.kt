@@ -64,6 +64,18 @@ class SettingsFragment : Fragment() {
             }
         }
 
+        val btnSettingsServerToggle = view.findViewById<Button>(R.id.btnSettingsServerToggle)
+        btnSettingsServerToggle.setOnClickListener {
+            (activity as? MainActivity)?.toggleServer()
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            com.pocketstream.app.server.StreamingForegroundService.status.collect { st ->
+                if (isAdded) {
+                    btnSettingsServerToggle.text = if (st.running) "Stop Server" else "Start Server"
+                }
+            }
+        }
+
         view.findViewById<Button>(R.id.btnRegenPin).setOnClickListener {
             val newPin = app.securityManager.regeneratePin()
             val cur = app.repository.getSettings()

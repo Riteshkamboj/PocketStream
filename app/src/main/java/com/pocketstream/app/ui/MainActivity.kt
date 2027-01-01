@@ -13,6 +13,8 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
@@ -44,7 +46,7 @@ class MainActivity : AppCompatActivity() {
     private val notificationPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ ->
-        StreamingForegroundService.start(this)
+        safeStartServer()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -52,6 +54,8 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         app = application as PocketStreamApp
 
+        val rootLayout = findViewById<View>(R.id.rootLayout)
+        val topBar = findViewById<View>(R.id.topBar)
         btnServerToggle = findViewById(R.id.btnServerToggle)
         tvServerBanner = findViewById(R.id.tvServerBanner)
         scanProgressBarWrap = findViewById(R.id.scanProgressBarWrap)
@@ -59,15 +63,18 @@ class MainActivity : AppCompatActivity() {
         onboardingBanner = findViewById(R.id.onboardingBanner)
         bottomNav = findViewById(R.id.bottomNav)
 
+        applySystemBarInsets(rootLayout, topBar, bottomNav)
+
         findViewById<Button>(R.id.btnSelectFirstFolder).setOnClickListener {
             launchFolderPicker()
         }
 
         btnServerToggle.setOnClickListener {
-            if (StreamingForegroundService.status.value.running) {
-                StreamingForegroundService.stop(this)
-            } else {
-                startServerWithPermissionCheck()
+            toggleServer()
+        }
+        tvServerBanner.setOnClickListener {
+            if (!StreamingForegroundService.status.value.running) {
+                toggleServer()
             }
         }
 
@@ -76,6 +83,39 @@ class MainActivity : AppCompatActivity() {
 
         if (savedInstanceState == null) {
             showFragment(HomeFragment())
+        }
+    }
+
+    private fun applySystemBarInsets(root: View, topBar: View, bottomNav: View) {
+        val topPadBase = topBar.paddingTop
+        val botPadBase = bottomNav.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+            val sys = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            topBar.setPadding(
+                topBar.paddingLeft,
+                topPadBase + sys.top,
+                topBar.paddingRight,
+                topBar.paddingBottom
+            )
+            bottomNav.setPadding(
+                bottomNav.paddingLeft,
+                bottomNav.paddingTop,
+                bottomNav.paddingRight,
+                botPadBase + sys.bottom
+            )
+            insets
+        }
+        ViewCompat.requestApplyInsets(root)
+    }
+
+    fun toggleServer() {
+        if (StreamingForegroundService.status.value.running) {
+            runCatching { StreamingForegroundService.stop(this) }
+                .onFailure { Toast.makeText(this, "Stop error: ${it.message}", Toast.LENGTH_LONG).show() }
+        } else {
+            startServerWithPermissionCheck()
         }
     }
 
@@ -106,7 +146,15 @@ class MainActivity : AppCompatActivity() {
         ) {
             notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
+            safeStartServer()
+        }
+    }
+
+    private fun safeStartServer() {
+        runCatching {
             StreamingForegroundService.start(this)
+        }.onFailure {
+            Toast.makeText(this, "Failed to start server: ${it.message}", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -157,6 +205,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (st.running) {
                     btnServerToggle.text = "Stop Server"
+                    btnServerToggle.backgroundTintList =
+                        ContextCompat.getColorStateList(this@MainActivity, R.color.ps_surface_elevated)
                     val primaryUrl = st.urls.firstOrNull() ?: "http://192.168.43.1:${st.port}"
                     val pinText = if (st.requirePin) " • PIN: ${st.pin}" else " • Open LAN"
                     val remoteCount = app.sessionManager.getActiveSessions()
@@ -165,6 +215,8 @@ class MainActivity : AppCompatActivity() {
                     tvServerBanner.setTextColor(getColor(R.color.ps_green))
                 } else {
                     btnServerToggle.text = "Start Server"
+                    btnServerToggle.backgroundTintList =
+                        ContextCompat.getColorStateList(this@MainActivity, R.color.ps_accent)
                     tvServerBanner.text = "Offline Server Stopped • Enable Hotspot & tap Start Server"
                     tvServerBanner.setTextColor(getColor(R.color.ps_text_secondary))
                 }

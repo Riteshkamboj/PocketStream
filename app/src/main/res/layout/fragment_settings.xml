@@ -69,6 +69,15 @@
             android:orientation="vertical"
             android:padding="12dp">
 
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnSettingsServerToggle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="10dp"
+                android:backgroundTint="@color/ps_accent"
+                android:text="Start Server"
+                android:textColor="#FFFFFF" />
+
             <TextView
                 android:id="@+id/tvPinDisplay"
                 android:layout_width="match_parent"
