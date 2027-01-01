@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ps_bg">#0B0B0F</color>
+    <color name="ps_surface">#14141B</color>
+    <color name="ps_surface_elevated">#1E1E28</color>
+    <color name="ps_surface_card">#1A1A23</color>
+    <color name="ps_accent">#E50914</color>
+    <color name="ps_accent_soft">#33E50914</color>
+    <color name="ps_green">#22C55E</color>
+    <color name="ps_amber">#F59E0B</color>
+    <color name="ps_blue">#38BDF8</color>
+    <color name="ps_text_primary">#F5F5F7</color>
+    <color name="ps_text_secondary">#A1A1B5</color>
+    <color name="ps_text_muted">#6B6B80</color>
+    <color name="ps_divider">#272736</color>
+    <color name="ps_scrim">#CC0B0B0F</color>
+</resources>

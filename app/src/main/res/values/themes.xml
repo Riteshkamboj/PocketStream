@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.PocketStream" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/ps_accent</item>
+        <item name="colorOnPrimary">@color/ps_text_primary</item>
+        <item name="colorSurface">@color/ps_surface</item>
+        <item name="colorOnSurface">@color/ps_text_primary</item>
+        <item name="android:colorBackground">@color/ps_bg</item>
+        <item name="android:windowBackground">@color/ps_bg</item>
+        <item name="android:statusBarColor">@color/ps_bg</item>
+        <item name="android:navigationBarColor">@color/ps_surface</item>
+    </style>
+
+    <style name="Theme.PocketStream.Player" parent="Theme.PocketStream">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+</resources>

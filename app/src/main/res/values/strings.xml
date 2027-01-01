@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PocketStream</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_movies">Movies</string>
+    <string name="nav_series">TV Shows</string>
+    <string name="nav_remote">Remote</string>
+    <string name="nav_settings">Settings</string>
+    <string name="notification_channel_name">PocketStream Media Server</string>
+    <string name="notification_channel_desc">Keeps your offline local media server running</string>
+</resources>
